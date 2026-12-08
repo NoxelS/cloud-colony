@@ -16,6 +16,7 @@ metadata:
   description: Delegates to a peer colonist.
 model:
   provider: litellm
+  id: qwen4-35b-a3b
   name: Qwen 3.8 27B
 server:
   port: 8080
