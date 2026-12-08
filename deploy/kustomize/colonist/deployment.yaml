@@ -1,7 +1,8 @@
-# One colonist per Deployment. The image digest is pinned by sisyphus at consumption time; the
-# value below is the multi-platform manifest published from main (75ead11). The colonist is a
-# private, single-replica agent: the Cilium policy in this directory is the network boundary the
-# A2A listener relies on, so keep exactly one replica and never expose the Service.
+# One colonist per Deployment. The image digest is pinned by the consumer at consumption time; the
+# value below is the multi-platform manifest published from main (5a3c381, the first build after
+# the agent card is derived from config in #8). The colonist is a private, single-replica agent:
+# the Cilium policy in this directory is the network boundary the A2A listener relies on, so keep
+# exactly one replica and never expose the Service.
 #
 # The advertised origin comes from server.baseUrl in the mounted ConfigMap, not from an
 # environment override, so editing the ConfigMap is the only way to change the published URL.
@@ -36,8 +37,8 @@ spec:
       terminationGracePeriodSeconds: 40
       containers:
         - name: colonist
-          # Pinned by digest; sisyphus bumps this on every published image.
-          image: ghcr.io/noxels/cloud-colony-colonist@sha256:ab9f3abf5f00ceb6a4dc5cc7b5756e395891443519bea35d061e54440ead828a
+          # Pinned by digest; the consumer bumps this on every published image.
+          image: ghcr.io/noxels/cloud-colony-colonist@sha256:0c046383813741ccef17f8794a91b42c7f73d439ea7c60a113e78f83ceed9fd3
           imagePullPolicy: IfNotPresent
           # One greeting request streams through pi-durable with a 30-second model timeout, so
           # 250m request / 1 CPU limit leaves headroom for bursts without monopolizing a node.

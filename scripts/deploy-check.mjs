@@ -145,9 +145,17 @@ assert.equal(
 // networkpolicy.yaml: the egress and ingress the colonist may use, and nothing more.
 const policy = load("networkpolicy.yaml");
 assert.equal(policy.kind, "CiliumNetworkPolicy");
+// Every endpoint-selector label must be present on the pods, and the instance labels must be
+// among them: an extra selector label no pod carries would select nothing and silently drop the
+// policy. The pod template may carry further labels (app.kubernetes.io/part-of) the selector does
+// not need, so this is a subset check in the selector-to-pod direction, not equality.
+assert.ok(
+  hasAllLabels(template.metadata.labels, policy.spec.endpointSelector.matchLabels),
+  "every endpoint-selector label must be present on the pod template",
+);
 assert.ok(
   hasAllLabels(policy.spec.endpointSelector.matchLabels, instanceLabels),
-  "the policy must select only this instance",
+  "the endpoint selector must carry the instance labels",
 );
 
 /** The destinations an egress rule allows: endpoint label sets, FQDNs, CIDRs, or entities. */
@@ -175,23 +183,6 @@ function rulePorts(rule) {
 }
 
 const egress = policy.spec.egress ?? [];
-// Each egress rule must name a concrete destination and the exact ports; a rule that opens a wide
-// destination (0.0.0.0/0, world, or any entity) is a defect even if the ports look fine.
-for (const rule of egress) {
-  const destinations = egressDestinations(rule);
-  assert.ok(destinations.length > 0, "every egress rule must name a destination");
-  assert.ok(
-    !destinations.some(
-      (destination) => destination.kind === "entity" || destination.kind === "cidr",
-    ),
-    "egress must not allow CIDR ranges or entity groups (no general internet)",
-  );
-  assert.ok(
-    !destinations.some((destination) => destination.kind === "fqdn"),
-    "egress must select in-cluster endpoints, not FQDNs",
-  );
-}
-const allowedPorts = egress.flatMap(rulePorts);
 const litellm = {
   "k8s:io.kubernetes.pod.namespace": "litellm",
   "k8s:app.kubernetes.io/name": "litellm",
@@ -206,60 +197,95 @@ const dns = {
   "k8s:io.kubernetes.pod.namespace": "kube-system",
   "k8s:k8s-app": "kube-dns",
 };
-const egressRules = [
-  { destination: litellm, ports: ["4000/TCP"] },
-  { destination: lens, ports: ["4318/TCP"] },
-  { destination: dns, ports: ["53/UDP", "53/TCP"] },
+// The complete, expected egress: exactly these three destinations, each on exactly these ports,
+// and nothing else. Asserting the whole set (not just that each expected rule exists) rejects
+// additive widening: an extra rule, an extra toEndpoints entry, or a widened matchLabels fails.
+const expectedEgress = [
+  { endpoints: [litellm], ports: ["4000/TCP"] },
+  { endpoints: [lens], ports: ["4318/TCP"] },
+  { endpoints: [dns], ports: ["53/UDP", "53/TCP"] },
 ];
 assert.equal(
   egress.length,
-  egressRules.length,
+  expectedEgress.length,
   "egress must have exactly the three expected rules",
 );
-for (const expected of egressRules) {
-  const match = egress.find((rule) =>
-    (rule.toEndpoints ?? []).some((endpoint) =>
-      hasAllLabels(endpoint.matchLabels, expected.destination),
-    ),
+for (const expected of expectedEgress) {
+  const match = egress.find((rule) => {
+    const endpointSets = (rule.toEndpoints ?? []).map((endpoint) => endpoint.matchLabels ?? {});
+    return (
+      endpointSets.length === expected.endpoints.length &&
+      expected.endpoints.every((wanted) =>
+        endpointSets.some((labels) => hasAllLabels(labels, wanted)),
+      ) &&
+      endpointSets.every((labels) =>
+        expected.endpoints.some((wanted) => hasAllLabels(wanted, labels)),
+      )
+    );
+  });
+  assert.ok(
+    match,
+    `egress must allow exactly ${JSON.stringify(expected.endpoints)} and nothing more`,
   );
-  assert.ok(match, `egress must allow ${JSON.stringify(expected.destination)}`);
   assert.deepEqual(
     rulePorts(match).sort(),
     [...expected.ports].sort(),
-    `egress to ${JSON.stringify(expected.destination)} must allow exactly ${expected.ports.join(", ")}`,
+    `egress to ${JSON.stringify(expected.endpoints)} must allow exactly ${expected.ports.join(", ")}`,
+  );
+  // No FQDN, CIDR, or entity destination anywhere in egress.
+  assert.deepEqual(
+    egressDestinations(match).map((destination) => destination.kind),
+    ["endpoints"],
+    "egress must select in-cluster endpoints only (no FQDN, CIDR, or entity)",
   );
 }
-assert.equal(
-  allowedPorts.length,
-  4,
-  "egress must not allow any port beyond LiteLLM, Lens, and DNS",
-);
 
 const ingress = policy.spec.ingress ?? [];
-// Ingress must come from LiteLLM's pods (not the whole namespace) or the host, on 8080 only.
-for (const rule of ingress) {
-  const sources = [];
-  for (const endpoint of rule.fromEndpoints ?? []) {
-    sources.push({ kind: "endpoints", labels: endpoint.matchLabels ?? {} });
-  }
-  for (const entity of rule.fromEntities ?? []) {
-    sources.push({ kind: "entity", value: entity });
-  }
-  assert.ok(sources.length > 0, "every ingress rule must name a source");
-  assert.deepEqual(rulePorts(rule).sort(), ["8080/TCP"], "ingress must allow only 8080");
+// The complete, expected ingress: LiteLLM's pods and the host, each on 8080, and nothing else.
+const expectedIngress = [
+  { endpoints: [litellm], entities: [], ports: ["8080/TCP"] },
+  { endpoints: [], entities: ["host"], ports: ["8080/TCP"] },
+];
+assert.equal(
+  ingress.length,
+  expectedIngress.length,
+  "ingress must have exactly the two expected rules",
+);
+for (const expected of expectedIngress) {
+  const match = ingress.find((rule) => {
+    const endpointSets = (rule.fromEndpoints ?? []).map((endpoint) => endpoint.matchLabels ?? {});
+    const entities = [...(rule.fromEntities ?? [])];
+    return (
+      endpointSets.length === expected.endpoints.length &&
+      entities.length === expected.entities.length &&
+      expected.endpoints.every((wanted) =>
+        endpointSets.some((labels) => hasAllLabels(labels, wanted)),
+      ) &&
+      endpointSets.every((labels) =>
+        expected.endpoints.some((wanted) => hasAllLabels(wanted, labels)),
+      ) &&
+      expected.entities.every((wanted) => entities.includes(wanted))
+    );
+  });
   assert.ok(
-    !sources.some((source) => source.kind === "cidr" || source.kind === "fqdn"),
+    match,
+    `ingress must allow exactly ${JSON.stringify({ ...expected })} and nothing more`,
+  );
+  assert.deepEqual(
+    rulePorts(match).sort(),
+    [...expected.ports].sort(),
+    "ingress must allow only 8080",
+  );
+  // No CIDR or FQDN source, and no entity beyond host, anywhere in ingress.
+  assert.ok(
+    (match.fromCIDR ?? []).length === 0 && (match.fromFQDNs ?? []).length === 0,
     "ingress must not allow CIDR ranges or FQDNs",
   );
+  assert.ok(
+    (match.fromEntities ?? []).every((entity) => entity === "host"),
+    "ingress entities must be host only (no world or cluster)",
+  );
 }
-const litellmIngress = ingress.find((rule) =>
-  (rule.fromEndpoints ?? []).some((endpoint) => hasAllLabels(endpoint.matchLabels, litellm)),
-);
-assert.ok(litellmIngress, "ingress must allow LiteLLM's pods specifically");
-assert.ok(
-  ingress.some((rule) => rule.fromEntities?.includes("host")),
-  "ingress must allow host probes",
-);
 
 // colonist.yaml: the mounted config must be the reference config shape.
 const mounted = parse(
