@@ -23,22 +23,24 @@
 
 ## Commands and Validation
 
-Run commands from the repository root. Docker must be available for infrastructure and container checks.
+Run commands from the repository root. Docker must be available for infrastructure, deployment, and container checks.
 
-| Command                          | When to use it                                                   |
-| -------------------------------- | ---------------------------------------------------------------- |
-| `pnpm install --frozen-lockfile` | Reproduce the committed dependency graph                         |
-| `pnpm dev`                       | Run the application with source watching                         |
-| `pnpm build`                     | Compile application JavaScript                                   |
-| `pnpm start`                     | Run the existing production build                                |
-| `pnpm lint`                      | Check Biome formatting, imports, and lint rules                  |
-| `pnpm format`                    | Apply formatting and safe fixes; review the resulting diff       |
-| `pnpm typecheck`                 | Check application, test, and configuration types                 |
-| `pnpm test`                      | Build, then run Vitest; this is a local executable smoke test    |
-| `pnpm check`                     | Run linting, type checking, and tests, including the build       |
-| `pnpm check:infra`               | Validate workflows and all agent Dockerfiles with pinned linters |
-| `pnpm check:container`           | Build and verify the hello-world container                       |
-- Documentation-only edits need formatting, command/link verification, and `git diff --check`; they do not require rebuilding the application locally. GitHub CI still runs according to its workflow triggers.
+| Command                          | When to use it                                                     |
+| -------------------------------- | ------------------------------------------------------------------ |
+| `pnpm install --frozen-lockfile` | Reproduce the committed dependency graph                           |
+| `pnpm dev`                       | Run the application with source watching                           |
+| `pnpm build`                     | Compile application JavaScript                                     |
+| `pnpm start`                     | Run the existing production build                                  |
+| `pnpm lint`                      | Check Biome formatting, imports, and lint rules                    |
+| `pnpm format`                    | Apply formatting and safe fixes; review the resulting diff         |
+| `pnpm typecheck`                 | Check application, test, and configuration types                   |
+| `pnpm test`                      | Build, then run Vitest; this is a local executable smoke test      |
+| `pnpm check`                     | Run linting, types, build, tests, and the docs link gate           |
+| `pnpm check:docs`                | Check relative markdown links and the docs index                   |
+| `pnpm check:infra`               | Validate workflows and the colonist Dockerfile with pinned linters |
+| `pnpm check:deploy`              | Validate the deploy/kustomize manifests and their rendered output  |
+| `pnpm check:container`           | Build and smoke-test the colonist container                        |
+- Documentation-only edits need `pnpm check:docs`, formatting, command verification, and `git diff --check`; they do not require rebuilding the application locally. GitHub CI still runs according to its workflow triggers.
 - Run tests you change. Prefer tests of observable behavior, including the compiled executable, over assertions that merely repeat implementation details.
 - Keep default tests deterministic and independent of external credentials. Future live-model tests need explicit opt-in and bounded cost; the presence of a key in the environment must not activate them.
 - Inspect complete failure output, fix the cause, and report any check that could not run. Do not add retries, exclusions, or suppressions merely to obtain a green result.

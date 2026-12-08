@@ -1,0 +1,164 @@
+# Configuration
+
+One YAML document describes one colonist. The image never contains a config; the process reads a
+file named by `--config <path>` or `COLONIST_CONFIG`. The reference file is
+[`configs/colonist.yaml`](../configs/colonist.yaml).
+
+```yaml
+apiVersion: cloud-colony/v1
+kind: Colonist
+metadata:
+  id: colonist
+  description: Returns a model-generated greeting.
+model:
+  provider: litellm
+  id: qwen4-35b-a3b
+  name: Qwen 4 35B A3B
+server:
+  port: 8080
+# capabilities:
+#   peers:
+#     allow: [researcher]
+```
+
+## Fields
+
+The schema is strict at every level: an unknown key is an error, and the message names the field
+path. `pnpm colonist schema` prints the JSON schema, with the one exception noted under
+[the CLI](#the-cli).
+
+### `apiVersion` and `kind`
+
+| Field        | Required | Value             |
+| ------------ | -------- | ----------------- |
+| `apiVersion` | yes      | `cloud-colony/v1` |
+| `kind`       | yes      | `Colonist`        |
+
+### `metadata`
+
+| Field         | Required | Rules                                                                                                 |
+| ------------- | -------- | ----------------------------------------------------------------------------------------------------- |
+| `id`          | yes      | Lowercase letters, digits, and hyphens; must not start or end with a hyphen. The colonist's identity. |
+| `description` | yes      | Non-empty. The one-line description in the A2A card.                                                  |
+| `version`     | no       | Non-empty. The card version. Defaults to the runtime package version.                                 |
+
+`id` names the colonist in telemetry (`cloud-colony-<id>`), titles the card name (`colonist` becomes
+`Colonist`), and is the id of the base skill. It does not select an image: every colonist runs the
+same image.
+
+### `model`
+
+| Field      | Required | Rules                                                                                                                                                          |
+| ---------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider` | yes      | `litellm`. No other provider is wired.                                                                                                                         |
+| `id`       | yes      | The LiteLLM `model_name` sent with every request. It must match an entry in LiteLLM's `model_list`, and the colonist's virtual key must be allowed to call it. |
+| `name`     | no       | Display label only. Defaults to `model.id`. It does not select the model.                                                                                      |
+
+`model.id` is not checked against LiteLLM at boot; an unknown alias parses and starts, and LiteLLM
+rejects the request. The token budget, context window, and request timeout are runtime constants,
+not config fields: 128 output tokens, a 32,768-token context window, a 30-second request timeout,
+and retries disabled.
+
+### `server`
+
+| Field     | Required | Rules                                                                                                                             |
+| --------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `port`    | yes      | Integer `0`–`65535`. `0` binds an ephemeral port.                                                                                 |
+| `baseUrl` | no       | HTTP(S) origin with no path, query, fragment, or credentials, for example `https://colonist.example.test`. The advertised origin. |
+
+The listener always binds `0.0.0.0` on `port`. Without `baseUrl`, the card advertises
+`http://127.0.0.1:<bound port>/`. Set `baseUrl` to the origin callers actually use — a Service
+origin or a published port mapping. The deployment sets it from the mounted ConfigMap; locally,
+`make colonist` sets `COLONIST_BASE_URL` instead.
+
+`COLONIST_BASE_URL` always replaces `server.baseUrl` when it is set, in both `config check` and at
+boot. That is the only environment override of a config value, and the two can never disagree
+because the override is applied before validation.
+
+### `capabilities`
+
+Optional. Absence or an empty object means text generation only. Each key enables one capability;
+a capability's block is validated by that capability's own strict schema.
+
+| Capability | Block                     | Status in this image                                                  |
+| ---------- | ------------------------- | --------------------------------------------------------------------- |
+| `peers`    | `allow`, `gatewayBaseUrl` | Implemented. Delegates a message to another colonist through LiteLLM. |
+| `memory`   | must be `{}`              | Declared, not implemented. Enabling it fails at boot.                 |
+| `tools`    | must be `{}`              | Declared, not implemented. Enabling it fails at boot.                 |
+| `mcp`      | must be `{}`              | Declared, not implemented. Enabling it fails at boot.                 |
+
+An unknown key under `capabilities` is rejected with the list of valid ids. The three unimplemented
+ids exist so the vocabulary is settled and an operator gets a precise error instead of a parse
+error; they are not silently ignored. `config check` validates shape only, so a config containing
+`memory: {}` passes it; `config explain` and boot compose the capabilities and fail with
+`capability 'memory' is not implemented in this image.` See [capabilities](capabilities.md).
+
+#### `capabilities.peers`
+
+```yaml
+capabilities:
+  peers:
+    allow: [researcher]
+    # gatewayBaseUrl: http://litellm.litellm.svc.cluster.local:4000
+```
+
+| Field            | Required | Rules                                                                                                                                                      |
+| ---------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `allow`          | yes      | At least one peer. Each name uses lowercase letters, digits, and hyphens, and may not repeat. It becomes a URL path segment at the gateway and a skill id. |
+| `gatewayBaseUrl` | no       | HTTP(S) origin. Defaults to the origin of `LITELLM_BASE_URL` with its path dropped.                                                                        |
+
+Enabling peers declares the secret `LITELLM_API_KEY` (already required by the runtime) and adds no
+egress beyond LiteLLM unless `gatewayBaseUrl` names another origin. At boot the colonist fetches
+each allowed peer's card through the gateway; each reachable peer contributes one
+`delegate-<peer>` skill. A `SendMessage` with `params.metadata.delegate: <peer>` (or the older
+`message.metadata.delegate`) is forwarded once through the gateway and the peer's text is returned.
+A name outside the allow list, or an unreachable peer, returns one A2A error. A config without
+`capabilities.peers` never contacts the gateway for discovery.
+
+## Environment interpolation
+
+A string value may reference environment variables as `${NAME}`. A value that is exactly one
+reference is replaced wholesale; a numeric replacement is coerced back to a number, so
+`port: ${PORT}` still satisfies the integer schema. References embedded in a longer string are
+substituted inline.
+
+A referenced variable that is not set is an error that names it. `config explain` prints any field
+whose value came from the environment as `***`, so an interpolated key never reaches a terminal.
+Interpolation is convenience for non-secret values; secrets belong in the environment and are
+declared by capability manifests, not written into YAML.
+
+## The CLI
+
+Run from the repository root:
+
+```sh
+pnpm colonist config check configs/colonist.yaml
+pnpm colonist config explain configs/colonist.yaml
+pnpm colonist schema                 # JSON schema to stdout
+pnpm colonist schema --out schema.json
+```
+
+- `config check <path>` parses, interpolates, applies `COLONIST_BASE_URL`, and validates the schema.
+  It prints `<path>: valid colonist config.` or one actionable line and exits non-zero.
+- `config explain <path>` does the same and then composes the capabilities. It prints the resolved
+  config (with environment-derived values masked), the enabled capability ids, the required secret
+  names, and the required egress as `host:port` pairs. It fails on an unimplemented capability or a
+  missing declared secret, exactly as boot would.
+- `schema` prints the draft 2020-12 JSON schema. The schema cannot express the HTTP(S)-origin
+  refinement on `server.baseUrl`/`gatewayBaseUrl`; `config check` enforces it.
+
+## Environment variables
+
+- `COLONIST_CONFIG` — path to the YAML file when no `--config` is passed. `--config` wins when both
+  are present.
+- `LITELLM_BASE_URL` — always required. The OpenAI-compatible base URL, including `/v1`.
+- `LITELLM_API_KEY` — always required. The colonist's LiteLLM virtual key.
+- `COLONIST_BASE_URL` — optional. Replaces `server.baseUrl`.
+- `LENS_OTLP_ENDPOINT` — tracing. The Lens OTLP/HTTP endpoint; set it together with
+  `LITELLM_TRACING_KEY`.
+- `LITELLM_TRACING_KEY` — tracing. The key for the Lens endpoint; set it together with
+  `LENS_OTLP_ENDPOINT`.
+
+`pnpm dev` loads the optional root `.env`; existing environment variables take precedence. `pnpm
+start` and the container read only the environment they are given. See
+[deployment](deployment.md) for how the cluster injects these values.

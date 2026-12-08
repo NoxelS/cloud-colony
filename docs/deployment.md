@@ -1,0 +1,202 @@
+# Deployment
+
+This repository ships one image and a Kustomize base. It does not deploy anything and never talks
+to a cluster. [`deploy/README.md`](../deploy/README.md) is the complete consumer guide: every edit,
+every snippet, and the Flux wiring. This page is the shape and the contract behind it.
+
+## What the base contains
+
+[`deploy/kustomize/colonist/`](../deploy/kustomize/colonist/) renders four resources into the
+`cloud-colony` namespace, with the `colonist-` name prefix applied:
+
+| Resource              | Rendered name            | Shape                                                                                     |
+| --------------------- | ------------------------ | ----------------------------------------------------------------------------------------- |
+| `Deployment`          | `colonist-colonist`      | One replica, image pinned by digest, two HTTP probes, 40-second grace period.             |
+| `Service`             | `colonist-colonist`      | `ClusterIP` on 8080, selector carries the instance label, never exposed.                  |
+| `ConfigMap`           | `colonist-config-<hash>` | Generated from `colonist.yaml`; the hash makes a config change roll the pods.             |
+| `CiliumNetworkPolicy` | `colonist`               | Ingress only from LiteLLM and host probes; egress only to LiteLLM, Lens, and cluster DNS. |
+
+The Deployment:
+- runs as `1000:1000` with `runAsNonRoot`, `seccompProfile: RuntimeDefault`, a read-only root
+  filesystem, all capabilities dropped, `allowPrivilegeEscalation: false`, and no service-account
+  token;
+- requests 250m CPU / 128Mi and limits 1 CPU / 256Mi;
+- mounts the ConfigMap read-only at `/etc/colonist` and sets `COLONIST_CONFIG=/etc/colonist/colonist.yaml`;
+- sets `LITELLM_BASE_URL=http://litellm.litellm.svc.cluster.local:4000/v1` and takes everything
+  else secret from `envFrom.secretRef: colonist-secrets`;
+- deliberately does not set `COLONIST_BASE_URL`. The advertised origin lives only in
+  `server.baseUrl` inside the ConfigMap, so a config edit is the only way to change the published
+  URL;
+- probes `/healthz` (initial delay 5s, period 10s) and `/readyz` (initial delay 2s, period 5s).
+  Neither calls the model. Peer discovery has a five-second budget so the listener opens inside the
+  liveness window.
+
+The ConfigMap is content-hashed on purpose: the runtime reads its config only at startup, so a
+fixed name would leave the old config running after a Flux update.
+
+## What the consumer supplies
+
+1. **The image digest.** Replace the pinned digest in the Deployment with the digest from the
+   publish run. Never use a tag. Find it in the `Publish colonist image` workflow summary on
+   `main`.
+2. **The mounted config.** Keep `server.baseUrl` pointed at the rendered Service origin,
+   `http://colonist-colonist.cloud-colony.svc.cluster.local:8080/`. The `colonist-` prefix plus the
+   base name `colonist` produces that hostname.
+3. **The Secret.** A SOPS-encrypted Secret named `colonist-secrets` with `LITELLM_API_KEY` and,
+   when tracing is enabled, `LENS_OTLP_ENDPOINT` and `LITELLM_TRACING_KEY`. The namespace and the
+   Secret must exist before Flux reconciles the base.
+4. **The reciprocal network rules.** The base only governs the colonist. The consumer's LiteLLM and
+   Lens Cilium policies must allow the colonist as a source and destination; the exact blocks are
+   in [`deploy/README.md`](../deploy/README.md#reciprocal-network-policies).
+5. **The LiteLLM registration.** See the next section.
+
+## Secrets
+
+Secrets reach the process only through the environment ([ADR 0006](adr/0006-secrets-via-env.md)):
+- The Deployment loads its Secret with `envFrom`; the image contains no credential and the
+  ConfigMap contains no credential.
+- `LITELLM_API_KEY` is required. Use a dedicated, model-scoped LiteLLM virtual key rather than a
+  shared master key.
+- Tracing is all-or-nothing: `LENS_OTLP_ENDPOINT` and `LITELLM_TRACING_KEY` must be set together,
+  or the colonist fails at boot. When set, spans are exported as service
+  `cloud-colony-<metadata.id>`.
+- The consumer keeps the values SOPS-encrypted in its cluster repository. Manifests here reference
+  only the Secret name.
+- `config explain` masks any value interpolated from the environment as `***`. That protects a
+  terminal, not the cluster: do not put secrets in the ConfigMap in the first place.
+
+## The LiteLLM gateway contract
+
+The colonist serves its own card at `/.well-known/agent-card.json`, derived from the mounted
+config. That served card is the source of truth. LiteLLM does not fetch it.
+
+In LiteLLM 1.110.x:
+- The registry loader skips any `proxy_config.agents` entry without `agent_card_params`. A bare
+  top-level `url` never registers.
+- The A2A invocation path reads `agent_card_params["url"]` to find the upstream backend. That value
+  must be the colonist's in-cluster origin.
+- The proxy serves the configured `agent_card_params` fields verbatim and makes no upstream request
+  to fill them in. It rewrites only the URL: the top-level `url` and `supportedInterfaces[0].url`
+  become the proxy URL, so A2A callers never see the colonist origin.
+- `protocolVersion` in the entry selects the version the proxy serves.
+
+Consequences:
+- **Registration needs `agent_card_params`**, at minimum `agent_name` and
+  `agent_card_params.url` for routing. Every field a caller reads from the proxy — name,
+  description, version, modes, skills, capability flags, `supportedInterfaces` — is served from
+  that entry, not from the colonist.
+- **Generate the entry from the served card at deploy time.** Fetch
+  `/.well-known/agent-card.json` and copy its fields into `agent_card_params`; set the top-level
+  `url` to the in-cluster origin and keep `protocolVersion` at `"1.0"`. Do not hand-maintain the
+  rest.
+- **Regenerate when the card changes** — config edit, capability change, or image upgrade. The
+  reference values are the committed golden card,
+  [`tests/contract/card.golden.json`](../tests/contract/card.golden.json).
+- The proxy rewrites the URL it serves, so a stale entry advertises a stale card even though the
+  colonist itself is correct. This duplication is a LiteLLM 1.110.x limitation; drop it when an
+  upgrade fetches the upstream card.
+
+The entry shape:
+
+```yaml
+agents:
+  - agent_name: colonist
+    agent_card_params:
+      # The in-cluster origin the proxy invokes and rewrites on the way out.
+      url: http://colonist-colonist.cloud-colony.svc.cluster.local:8080/
+      name: Colonist
+      description: Returns a model-generated greeting.
+      protocolVersion: "1.0"
+      version: "0.0.0"
+      capabilities:
+        streaming: false
+      defaultInputModes: [text/plain]
+      defaultOutputModes: [text/plain]
+      skills:
+        - id: colonist
+          name: Colonist
+          description: Returns a model-generated greeting.
+          tags: []
+          examples: []
+      # A2A 1.0 clients read their transport from here; the proxy rewrites index 0.
+      supportedInterfaces:
+        - url: http://colonist-colonist.cloud-colony.svc.cluster.local:8080/
+          protocolBinding: JSONRPC
+          protocolVersion: "1.0"
+```
+
+Verify through the gateway: `GET /v1/agents` lists the colonist, `GET
+/a2a/colonist/.well-known/agent-card.json` returns the proxy copy, a permitted key receives a
+greeting, and a key without the colonist grant is denied.
+
+## Egress policy
+
+The network policy is static and mirrors what capabilities can need
+([ADR 0007](adr/0007-egress-from-manifests.md)):
+- `LITELLM_BASE_URL` traffic to the LiteLLM pods on TCP 4000 is baseline and always allowed.
+- Peer delegation goes through LiteLLM (`POST /a2a/<peer>`), so `capabilities.peers` adds no egress.
+  Only a `gatewayBaseUrl` override adds a destination, and `pnpm colonist config explain` prints it
+  as `host:port`.
+- Lens on TCP 4318 is allowed for trace export; DNS to the cluster resolver on 53.
+- There is no general internet egress. A destination only LiteLLM knows about is reached by
+  LiteLLM, not by the colonist.
+
+When a capability declares new egress (a future memory or MCP backend), the consumer must add the
+matching Cilium rule. The manifests are hand-written; nothing generates them from the capability
+registry yet. `pnpm check:deploy` asserts the shipped set exactly, so widening it is a deliberate,
+reviewed change and not an accident.
+
+## Worked example: `colonist-researcher`
+
+The base ships one instance, labelled `app.kubernetes.io/instance: colonist`. A second colonist in
+the same namespace needs a distinct instance label, a distinct resource prefix, a config, a secret,
+and a LiteLLM entry.
+
+```yaml
+# researcher/kustomization.yaml
+resources:
+  - ../../deploy/kustomize/colonist
+namePrefix: researcher-
+labels:
+  - pairs:
+      app.kubernetes.io/instance: researcher
+    includeSelectors: true
+patches:
+  - target:
+      kind: CiliumNetworkPolicy
+    patch: |-
+      - op: replace
+        path: /spec/endpointSelector/matchLabels/app.kubernetes.io~1instance
+        value: researcher
+```
+
+The `patches` entry is required: the label transformer rewrites Deployment, pod, and Service
+selectors but not the Cilium `endpointSelector`, and a second instance outside its policy is
+unprotected. The escaped `~1` is JSON Pointer for the `/` in the label key.
+
+Then:
+- the mounted config sets `metadata.id: researcher`, its own `metadata.description`, and
+  `server.baseUrl: http://researcher-colonist.cloud-colony.svc.cluster.local:8080/` — the
+  `researcher-` prefix applies to the base Service name `colonist`;
+- the Secret is `researcher-secrets` (or the same name under a different namespace), referenced from
+  that Deployment;
+- the reciprocal LiteLLM and Lens policies select `app.kubernetes.io/instance: researcher`;
+- LiteLLM registers `agent_name: researcher` (plus its own `agent_card_params` generated from the
+  served card) and the colonist's `capabilities.peers.allow` names peers by their registered agent
+  names.
+
+Nothing about the image changes between the two colonists. If a peer may delegate back, both sides
+list each other and both LiteLLM entries exist.
+
+## Validating
+
+```sh
+pnpm check:deploy
+```
+
+This gate needs Docker. It parses every manifest, asserts the deployment contract (one replica,
+digest pin, non-root, read-only root filesystem, probes, secret source, no `COLONIST_BASE_URL`
+override), asserts the exact ingress and egress sets with no CIDR/FQDN widening, checks that the
+mounted config advertises the rendered Service origin, renders the base with a pinned kustomize
+image, confirms the ConfigMap name is content-hashed and referenced by the Deployment volume, and
+parses every YAML block in `deploy/README.md` so copy-paste snippets stay valid.

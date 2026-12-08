@@ -1,0 +1,13 @@
+# Architecture decision records
+
+Each record states one decision behind the colonist runtime, with the context that forced it and
+the cost it accepts. They describe the v0.1 contract; a new decision supersedes one rather than
+rewriting it.
+- [0001: one image instead of per-agent images](0001-single-image.md)
+- [0002: a config file in a ConfigMap instead of a CRD](0002-config-file.md)
+- [0003: a static capability contract instead of dynamic plugin loading](0003-static-capabilities.md)
+- [0004: the agent card is derived from config](0004-card-from-config.md)
+- [0005: peers are reached only through LiteLLM](0005-peers-through-litellm.md)
+- [0006: secrets reach the process only through the environment](0006-secrets-via-env.md)
+- [0007: egress is derived from capability manifests](0007-egress-from-manifests.md)
+- [0008: model identity lives in config](0008-model-identity.md)
