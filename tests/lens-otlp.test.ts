@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { LensOtlpTelemetry } from "../src/core/telemetry/lens-otlp.js";
+import { LensOtlpTelemetry } from "../src/runtime/telemetry/lens-otlp.js";
 
 describe("Lens OTLP telemetry", () => {
   it("exports Pi chat requests as GenAI client spans within the agent trace", async () => {

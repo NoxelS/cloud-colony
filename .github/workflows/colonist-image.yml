@@ -1,36 +1,25 @@
-name: Agent image
+name: Colonist image
 
 on:
   workflow_call:
     inputs:
-      agent:
-        required: true
-        type: string
-      image:
-        required: true
-        type: string
-      dockerfile:
-        required: true
-        type: string
-      fixture:
-        required: true
-        type: string
       publish:
         type: boolean
         default: false
 
 jobs:
   image:
-    name: ${{ inputs.agent }}
+    name: colonist
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
       run:
         shell: bash
     env:
-      IMAGE: ${{ inputs.image }}
-      DOCKERFILE: ${{ inputs.dockerfile }}
-      FIXTURE: ${{ inputs.fixture }}
+      IMAGE: ghcr.io/noxels/cloud-colony-colonist
+      DOCKERFILE: src/agents/colonist/Dockerfile
+      FIXTURE: tests/fixtures/colonist.mjs
+      CONFIG: configs/colonist.yaml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,6 +27,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          run_install: false
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.1
         with:
           image: tonistiigi/binfmt:latest@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
@@ -52,12 +44,14 @@ jobs:
           cache: false
       - name: Build, smoke-test, and scan both platforms
         run: |
+          pnpm install --frozen-lockfile
+          pnpm colonist config check "$CONFIG"
           for arch in amd64 arm64; do
             tag="$IMAGE:check-$arch"
             docker buildx build --load --provenance=false --sbom=false --platform "linux/$arch" \
               --build-arg "VCS_REF=$GITHUB_SHA" --file "$DOCKERFILE" --tag "$tag" .
             node scripts/container-check.mjs --skip-build --platform "linux/$arch" \
-              --tag "$tag" --dockerfile "$DOCKERFILE" --fixture "$FIXTURE"
+              --tag "$tag" --dockerfile "$DOCKERFILE" --fixture "$FIXTURE" --config "$CONFIG"
             trivy image --image-src docker --scanners vuln --ignore-unfixed \
               --severity HIGH,CRITICAL --exit-code 1 "$tag"
           done
@@ -90,7 +84,7 @@ jobs:
         if: inputs.publish
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: ${{ inputs.image }}
+          subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.push.outputs.amd64 }}
           sbom-path: ${{ runner.temp }}/sbom-amd64.json
           push-to-registry: true
@@ -98,7 +92,7 @@ jobs:
         if: inputs.publish
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: ${{ inputs.image }}
+          subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.push.outputs.arm64 }}
           sbom-path: ${{ runner.temp }}/sbom-arm64.json
           push-to-registry: true
@@ -130,7 +124,7 @@ jobs:
         if: inputs.publish
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: ${{ inputs.image }}
+          subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.manifest.outputs.digest }}
           push-to-registry: true
           create-storage-record: false

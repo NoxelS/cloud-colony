@@ -4,23 +4,23 @@ import type { AgentCard } from "@a2a-js/sdk";
 import type { A2ARequestHandler } from "@a2a-js/sdk/server";
 import { agentCardHandler, jsonRpcHandler, UserBuilder } from "@a2a-js/sdk/server/express";
 import express from "express";
+import { registerProbes } from "../health/probes.js";
 
 type CardMetadata = Omit<AgentCard, "supportedInterfaces">;
+
+export interface A2aServerOptions {
+  readonly port: number;
+  readonly baseUrl?: string;
+}
 
 export async function startA2aServer(
   metadata: CardMetadata,
   createRequestHandler: (card: AgentCard) => A2ARequestHandler,
-  env: NodeJS.ProcessEnv,
+  options: A2aServerOptions,
 ): Promise<void> {
-  const portSetting = env.PORT ?? "8080";
-  const port = Number(portSetting);
-  if (!/^\d+$/.test(portSetting) || port > 65535) {
-    throw new Error("PORT must be an integer between 0 and 65535.");
-  }
-
   let baseUrl: URL | undefined;
-  if (env.A2A_BASE_URL?.trim()) {
-    baseUrl = URL.parse(env.A2A_BASE_URL) ?? undefined;
+  if (options.baseUrl) {
+    baseUrl = URL.parse(options.baseUrl) ?? undefined;
     if (
       !baseUrl ||
       !["http:", "https:"].includes(baseUrl.protocol) ||
@@ -30,14 +30,14 @@ export async function startA2aServer(
       baseUrl.search ||
       baseUrl.hash
     ) {
-      throw new Error("A2A_BASE_URL must be an HTTP or HTTPS origin.");
+      throw new Error("server.baseUrl must be an HTTP or HTTPS origin.");
     }
   }
 
   const app = express();
   app.disable("x-powered-by");
   const server = createServer(app);
-  server.listen(port, "0.0.0.0");
+  server.listen(options.port, "0.0.0.0");
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Expected a TCP listener.");
@@ -56,8 +56,7 @@ export async function startA2aServer(
   const requestHandler = createRequestHandler(card);
   const discovery = agentCardHandler({ agentCardProvider: requestHandler });
   const rpc = jsonRpcHandler({ requestHandler, userBuilder: UserBuilder.noAuthentication });
-  app.get("/healthz", (_req, res) => res.sendStatus(200));
-  app.get("/readyz", (_req, res) => res.sendStatus(200));
+  registerProbes(app);
   app.use("/.well-known/agent-card.json", discovery);
   app.post("/", rpc);
 

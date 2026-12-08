@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -10,8 +11,9 @@ const { values } = parseArgs({
     platform: { type: "string" },
     tag: { type: "string", default: "cloud-colony:check" },
     "skip-build": { type: "boolean", default: false },
-    dockerfile: { type: "string", default: "src/agents/hello-world/Dockerfile" },
-    fixture: { type: "string", default: "tests/fixtures/hello-world.mjs" },
+    dockerfile: { type: "string", default: "src/agents/colonist/Dockerfile" },
+    fixture: { type: "string", default: "tests/fixtures/colonist.mjs" },
+    config: { type: "string" },
   },
 });
 
@@ -98,10 +100,23 @@ docker(
   { capture: true, timeout: 30_000 },
 );
 const fixture = fileURLToPath(new URL(`../${values.fixture}`, import.meta.url));
+// Resolve the config as given: an absolute path is used directly, a relative path is repo-relative.
+const config = values.config
+  ? isAbsolute(values.config)
+    ? values.config
+    : fileURLToPath(new URL(`../${values.config}`, import.meta.url))
+  : fileURLToPath(new URL("../configs/colonist.yaml", import.meta.url));
+const configArgs = [
+  "--mount",
+  `type=bind,src=${config},dst=/colonist.yaml,readonly`,
+  "--env",
+  "COLONIST_CONFIG=/colonist.yaml",
+];
 docker(
   [
     ...runArgs,
     "--read-only",
+    ...configArgs,
     "--mount",
     `type=bind,src=${fixture},dst=/smoke-test.mjs,readonly`,
     values.tag,

@@ -1,4 +1,7 @@
 engineStrict: true
+overrides:
+  # CVE-2026-140009: transitive ws pulled by openai/@google/genai must stay patched.
+  ws: 8.23.1
 saveExact: true
 allowBuilds:
   # Unused provider dependencies; reviewed scripts are unnecessary for LiteLLM.
