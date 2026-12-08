@@ -1,8 +1,7 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { parseDocument } from "yaml";
-import type { z } from "zod";
-import { type ColonistConfig, colonistSchema } from "./schema.js";
+import { type ColonistConfig, colonistSchema, describeConfigIssues } from "./schema.js";
 
 export type { ColonistConfig };
 
@@ -74,15 +73,6 @@ function interpolationError(file: string, path: string, error: unknown): Error {
   return parseError(file, path, message);
 }
 
-function describeIssues(issues: z.core.$ZodIssue[]): string {
-  return issues
-    .map((issue) => {
-      const path = issue.path.map(String).join(".") || "(root)";
-      return `${path}: ${issue.message}`;
-    })
-    .join("; ");
-}
-
 function parseError(file: string, path: string, message: string): Error {
   const location = path ? `${file}: ${path}` : file;
   return new Error(`${location}: ${message}`);
@@ -124,9 +114,19 @@ export function parseConfig(
   const interpolated = interpolateValue(parsed, file, "", env);
   const result = colonistSchema.safeParse(interpolated);
   if (!result.success) {
-    throw parseError(file, "", describeIssues(result.error.issues));
+    throw parseError(file, "", describeConfigIssues(result.error.issues));
   }
-  return result.data;
+  return applyBaseUrl(result.data, env);
+}
+
+/**
+ * The advertised origin comes from the environment when it is set, so a caller can publish a
+ * remapped port without editing the mounted config. Appending a `server.baseUrl` line to the file
+ * would only parse while `server:` was the last top-level key.
+ */
+function applyBaseUrl(config: ColonistConfig, env: NodeJS.ProcessEnv): ColonistConfig {
+  const origin = env.COLONIST_BASE_URL?.trim();
+  return origin ? { ...config, server: { ...config.server, baseUrl: origin } } : config;
 }
 
 export function resolveConfigPath(argv: string[], env: NodeJS.ProcessEnv): string | undefined {

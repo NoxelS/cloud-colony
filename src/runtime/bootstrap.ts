@@ -2,6 +2,8 @@ import type { AgentCard } from "@a2a-js/sdk";
 import { BACKGROUND_CONTEXT, withTelemetry } from "@earendil-works/chord/context";
 import { createTextMessageHandler } from "./a2a/executor.js";
 import { startA2aServer } from "./a2a/server.js";
+import type { Composition } from "./capabilities/compose.js";
+import { compose } from "./capabilities/compose.js";
 import { type ColonistConfig, configPath, loadConfig } from "./config/load.js";
 import { readLiteLlmConfig } from "./litellm-config.js";
 import { createTextGenerator, systemInstructions, textPart, userMessage } from "./llm/client.js";
@@ -15,7 +17,10 @@ function cardName(id: string): string {
     .join(" ");
 }
 
-function cardMetadata(config: ColonistConfig): Omit<AgentCard, "supportedInterfaces"> {
+function cardMetadata(
+  config: ColonistConfig,
+  composition: Composition,
+): Omit<AgentCard, "supportedInterfaces"> {
   return {
     name: cardName(config.metadata.id),
     description: config.metadata.description,
@@ -25,7 +30,10 @@ function cardMetadata(config: ColonistConfig): Omit<AgentCard, "supportedInterfa
       streaming: false,
       pushNotifications: false,
       extendedAgentCard: false,
-      extensions: [],
+      // No capability contributes extensions yet; #8 merges them into the served card.
+      extensions: composition.cardContributions.flatMap(
+        (entry) => entry.capabilities?.extensions ?? [],
+      ),
     },
     securitySchemes: {},
     securityRequirements: [],
@@ -50,6 +58,8 @@ function cardMetadata(config: ColonistConfig): Omit<AgentCard, "supportedInterfa
 export async function bootstrap(argv: string[]): Promise<void> {
   const file = configPath(argv, process.env);
   const config = loadConfig(file);
+  // Compose before anything listens: a bad capability must never serve a card advertising it.
+  const composition = compose(config.capabilities, { env: process.env, config });
   const { baseUrl, apiKey } = readLiteLlmConfig(process.env);
   const endpoint = process.env.LENS_OTLP_ENDPOINT?.trim();
   const tracingKey = process.env.LITELLM_TRACING_KEY?.trim();
@@ -62,7 +72,7 @@ export async function bootstrap(argv: string[]): Promise<void> {
 
   const { model, models } = createLiteLlmModel(baseUrl, apiKey);
   const generate = createTextGenerator(models, model);
-  const metadata = cardMetadata(config);
+  const metadata = cardMetadata(config, composition);
 
   await startA2aServer(
     metadata,

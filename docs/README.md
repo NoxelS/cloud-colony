@@ -16,7 +16,7 @@ pnpm dev
 
 `pnpm dev` loads the optional `.env` from the repository root. Existing environment variables take precedence. `pnpm start` reads injected environment variables; it does not load `.env`. Set `LITELLM_BASE_URL` to the OpenAI-compatible API base URL (for example `https://litellm.example.com/v1`) and `LITELLM_API_KEY` to a LiteLLM key. The model ID is hardcoded to `qwen3.8-27b`; there is no model environment variable. A greeting allows up to 128 output tokens and a 30-second request timeout, with retries disabled.
 
-The colonist reads its config from `COLONIST_CONFIG` or `--config <path>`. Validate a config with `pnpm colonist config check <path>` and print the JSON schema with `pnpm colonist schema`.
+The colonist reads its config from `COLONIST_CONFIG` or `--config <path>`. `COLONIST_BASE_URL` overrides the origin the agent card advertises when the config does not set `server.baseUrl`. Validate a config with `pnpm colonist config check <path>`, print the resolved config with its enabled capabilities, required secret names, and required egress with `pnpm colonist config explain <path>`, and print the JSON schema with `pnpm colonist schema`.
 
 To run the production build:
 
@@ -29,7 +29,7 @@ node --env-file=.env dist/agents/colonist/index.js
 | `pnpm dev`             | Run the application and watch for source changes                   |
 | `pnpm build`           | Compile application JavaScript into `dist/`                        |
 | `pnpm start`           | Execute the compiled application                                   |
-| `pnpm colonist`        | Validate configs and print the config JSON schema                  |
+| `pnpm colonist`        | Validate configs, explain a config, and print the config JSON schema |
 | `pnpm lint`            | Check formatting, imports, and lint rules with Biome               |
 | `pnpm format`          | Apply formatting and safe fixes                                    |
 | `pnpm typecheck`       | Check application, test, and configuration types                   |
@@ -97,7 +97,7 @@ make colonist
 
 The target builds the colonist image, starts it on loopback, waits for readiness, and launches the interactive client. Enter a message to see the reply. Type `/quit`, press Ctrl+D, or press Ctrl+C to exit and stop the container.
 
-Override the local port or env file with `A2A_PORT=8081` or `ENV_FILE=path/to/file`. To chat with a colonist that is already running, use `pnpm a2a:client http://127.0.0.1:8080`.
+Override the local port or env file with `A2A_PORT=8081` or `ENV_FILE=path/to/file`. The target passes the advertised origin to the container through `COLONIST_BASE_URL`, so it works with any config key order. To chat with a colonist that is already running, use `pnpm a2a:client http://127.0.0.1:8080`.
 
 ## Sisyphus rollout
 
