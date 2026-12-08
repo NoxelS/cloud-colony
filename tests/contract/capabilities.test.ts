@@ -73,14 +73,40 @@ it("composes nothing when no capability is enabled", () => {
 });
 
 it("fails closed for every id this image declares without a factory", () => {
-  // `peers` needs a peer named before its block is valid; the others take an empty block.
-  for (const id of capabilityIds) {
-    const block = id === "peers" ? "    allow: [some-peer]\n" : "    {}\n";
-    const config = parse(`${base}capabilities:\n  ${id}:\n${block}`);
+  for (const id of capabilityIds.filter((id) => id !== "peers")) {
+    const config = parse(`${base}capabilities:\n  ${id}: {}\n`);
     expect(() => compose(config.capabilities, { env: {}, config })).toThrow(
       new RegExp(`capability '${id}' is not implemented in this image\\.`),
     );
   }
+});
+
+it("composes peers without reaching the network", () => {
+  // compose() also serves `config explain`, so enabling peers must not fetch anything.
+  const config = parse(`${base}capabilities:\n  peers:\n    allow: [hello-world]\n`);
+  const env = { LITELLM_BASE_URL: "http://litellm.example.test:4000/v1", LITELLM_API_KEY: "key" };
+  const composition = compose(config.capabilities, { env, config });
+  expect(composition.requiredSecrets).toEqual(["LITELLM_API_KEY"]);
+  // The LiteLLM gateway is baseline egress, so the default peer path adds no destination.
+  expect(composition.requiredEgress).toEqual([]);
+  expect(composition.cardContributions.map(({ id }) => id)).toEqual(["peers"]);
+});
+
+it("names the gateway egress a peers override adds", () => {
+  const config = parse(
+    `${base}capabilities:\n  peers:\n    allow: [hello-world]\n    gatewayBaseUrl: http://gateway.example.test:4000/\n`,
+  );
+  const env = { LITELLM_BASE_URL: "http://litellm.example.test:4000/v1", LITELLM_API_KEY: "key" };
+  expect(compose(config.capabilities, { env, config }).requiredEgress).toEqual([
+    { host: "gateway.example.test", port: 4000 },
+  ]);
+});
+
+it("names the LiteLLM secret peers require before it composes", () => {
+  const config = parse(`${base}capabilities:\n  peers:\n    allow: [hello-world]\n`);
+  expect(() => compose(config.capabilities, { env: {}, config })).toThrow(
+    /capability 'peers' requires 'LITELLM_API_KEY'\./u,
+  );
 });
 
 it("reports the unimplemented capability before any secret it might declare", () => {
@@ -126,6 +152,20 @@ it("requires peers to name a peer before the config is valid", () => {
   );
   const named = parse(`${base}capabilities:\n  peers:\n    allow: [researcher]\n`);
   expect(named.capabilities?.peers).toEqual({ allow: ["researcher"] });
+});
+
+it("rejects a peer name that is not a path segment", () => {
+  expect(() => parse(`${base}capabilities:\n  peers:\n    allow: [Hello World]\n`)).toThrow(
+    /capabilities\.peers\.allow\.0: must contain only lowercase letters, digits, and hyphens/u,
+  );
+});
+
+it("requires peers gatewayBaseUrl to be an origin", () => {
+  expect(() =>
+    parse(
+      `${base}capabilities:\n  peers:\n    allow: [hello-world]\n    gatewayBaseUrl: http://gw.test/v1\n`,
+    ),
+  ).toThrow(/capabilities\.peers\.gatewayBaseUrl: must be an HTTP or HTTPS origin/u);
 });
 
 it("rejects an invalid COLONIST_BASE_URL wherever the config is read", () => {

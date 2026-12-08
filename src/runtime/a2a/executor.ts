@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type AgentCard, Role } from "@a2a-js/sdk";
+import { type AgentCard, type Message, Role } from "@a2a-js/sdk";
 import {
   ContentTypeNotSupportedError,
   ExtendedAgentCardNotConfiguredError,
@@ -12,7 +12,9 @@ import type { A2ARequestHandler } from "@a2a-js/sdk/server";
 
 export function createTextMessageHandler(
   card: AgentCard,
-  reply: (text: string) => Promise<string>,
+  // The message travels with the text so a handler can read `metadata.delegate` and decide
+  // whether the reply comes from the model or from a peer.
+  reply: (text: string, message: Message) => Promise<string>,
 ): A2ARequestHandler {
   async function taskNotFound(): Promise<never> {
     throw new TaskNotFoundError();
@@ -48,7 +50,7 @@ export function createTextMessageHandler(
       const text = parts.join("\n").trim();
       if (!text) throw new RequestMalformedError("Send a non-empty text message.");
 
-      const answer = await reply(text);
+      const answer = await reply(text, message);
       return {
         messageId: randomUUID(),
         contextId: message.contextId || randomUUID(),

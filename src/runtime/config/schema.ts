@@ -1,21 +1,6 @@
 import { z } from "zod";
+import { isHttpOrigin, originHint } from "../capabilities/origin.js";
 import { capabilitiesSchema, describeCapabilitiesError } from "../capabilities/schema.js";
-
-function isHttpOrigin(value: string): boolean {
-  const url = URL.parse(value);
-  if (!url) return false;
-  return (
-    ["http:", "https:"].includes(url.protocol) &&
-    !url.username &&
-    !url.password &&
-    url.pathname === "/" &&
-    !url.search &&
-    !url.hash
-  );
-}
-
-const originHint =
-  "must be an HTTP or HTTPS origin without a path, query, or fragment, for example https://colonist.example.test.";
 
 export const colonistSchema = z
   .object({

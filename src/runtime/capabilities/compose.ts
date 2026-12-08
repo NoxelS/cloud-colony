@@ -62,13 +62,16 @@ export function compose(
 
     assertSecretsSet(id, manifest, ctx.env);
 
-    enabled.push({
-      id,
-      capability: factory({ env: ctx.env, config: { colonist: ctx.config, capability: config } }),
+    const capability = factory({
+      env: ctx.env,
+      config: { colonist: ctx.config, capability: config },
     });
+    enabled.push({ id, capability });
     if (manifest.contributes) cardContributions.push({ ...manifest.contributes, id });
     requiredSecrets.push(...(manifest.secrets ?? []));
-    requiredEgress.push(...(manifest.egress ?? []));
+    // The manifest states the static destinations; a capability may add one its config selects,
+    // which only exists once the block is parsed.
+    requiredEgress.push(...(manifest.egress ?? []), ...(capability.egress ?? []));
   }
 
   // Test-only capabilities compose after the shipped ones, in insertion order. The id type is

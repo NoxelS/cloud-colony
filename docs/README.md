@@ -88,6 +88,23 @@ curl -fsS http://127.0.0.1:8080/ \
 
 The response contains a greeting in `result.message.parts`. A model failure returns a JSON-RPC error. Greeting requests leave no task history. Both `/healthz` and `/readyz` report HTTP availability without calling the model. SIGTERM and SIGINT stop the listener and drain active HTTP requests.
 
+## Peers through LiteLLM
+
+A colonist reaches other colonists only through LiteLLM. Set `capabilities.peers` in the mounted config:
+
+```yaml
+capabilities:
+  peers:
+    allow: [hello-world]
+    gatewayBaseUrl: http://litellm.litellm.svc.cluster.local:4000
+```
+
+`allow` is required and non-empty, and every name must match `^[a-z0-9-]+$` because it becomes a URL path segment at the gateway and a skill id on the card. `gatewayBaseUrl` is optional; without it the gateway is the origin of `LITELLM_BASE_URL` with its `/v1` path dropped, so `POST <origin>/a2a/<peer>` and `<origin>/a2a/<peer>/.well-known/agent-card.json` are the two paths used. Peer traffic needs no egress beyond LiteLLM; an override adds a destination `config explain` names under required egress.
+
+At boot the colonist fetches each allowed peer's card through the gateway with a five-second timeout per peer. A peer that does not answer is logged and left out of the card; it never stops the process. Each reachable peer contributes one `delegate-<peer>` skill, so the served card shows the real topology.
+
+To delegate, send a `SendMessage` whose `metadata.delegate` names an allowlisted peer. The message is forwarded once through the gateway with the colonist's own LiteLLM key and the peer's text reply is returned. A peer outside the allow list, an unknown peer, or an unreachable peer returns one A2A error; there is no retry and no direct pod-to-pod call. A config without `capabilities.peers` behaves exactly as before and needs no extra secret.
+
 ## Local A2A chat
 
 With Docker running and the repository dependencies installed, configure `.env` with the LiteLLM endpoint and key. Use `host.docker.internal` for a LiteLLM server running on the Docker Desktop host.
