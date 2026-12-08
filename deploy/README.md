@@ -192,6 +192,33 @@ service (4318, when tracing is configured), and cluster DNS. There is no general
 The LiteLLM and Lens selectors match the consumer's real pod labels; adjust them if the consumer
 runs those services under different names or labels.
 
+## Running more than one colonist
+
+The base ships one colonist instance: every resource is named `colonist` (rendered
+`colonist-colonist` by the name prefix) and labelled `app.kubernetes.io/instance: colonist`. The
+Deployment selector, the Service selector, and the policy endpoint selector all match that one
+instance label, so they bind together and nothing else.
+
+The name prefix differentiates resource _names_, not _labels_. Two instantiations of this base in
+the same namespace would both carry `instance: colonist` and therefore share one Service selector
+and one policy endpoint, cross-routing traffic between them. To run more than one colonist, give
+each a distinct instance value with an overlay `labels:` transformer, for example:
+
+```yaml
+# overlay/kustomization.yaml
+resources:
+  - ../../deploy/kustomize/colonist
+labels:
+  - pairs:
+      app.kubernetes.io/instance: researcher
+  includeSelectors: true
+```
+
+`includeSelectors: true` rewrites the Deployment and Service selectors to the new instance value
+as well, so the Service and policy follow the pods. The policy's `endpointSelector` and the
+reciprocal LiteLLM/Lens `fromEndpoints`/`toEndpoints` selectors must then name the same instance
+value, or the policy stops matching.
+
 ## Flux wiring
 
 This repository does not deploy anything. A consumer that wants Flux to reconcile this base adds a

@@ -2,7 +2,10 @@
 # boundary, and clients authenticate at LiteLLM, not here.
 #
 # The selector carries app.kubernetes.io/instance so this Service binds only to its own colonist
-# instance; two prefixed colonists in one namespace cannot cross-route through a shared selector.
+# instance. The base ships a single instance value (colonist); a consumer running more than one
+# colonist in a namespace must give each a distinct instance value through an overlay labels
+# transformer, or the prefixed Deployments would still share one selector and cross-route. See
+# deploy/README.md for the override contract.
 apiVersion: v1
 kind: Service
 metadata:
