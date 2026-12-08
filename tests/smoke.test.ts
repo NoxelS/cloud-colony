@@ -15,7 +15,8 @@ metadata:
   description: Smoke-test colonist.
 model:
   provider: litellm
-  name: Qwen 3.8 27B
+  id: qwen4-35b-a3b
+  name: Qwen 4 35B A3B
 server:
   port: 0
 `;
@@ -31,6 +32,18 @@ it.each(["success", "dotenv", "reject", "client", "trace"])(
     expect(result.stderr).toBe("");
   },
 );
+
+it("boots and serves with a model.id LiteLLM does not expose", async () => {
+  // The mock accepts any model, so this proves boot and the request path never validate the alias.
+  // Rejecting an unknown alias is LiteLLM's job at request time.
+  const result = await execFileAsync(process.execPath, ["tests/fixtures/colonist.mjs", "success"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 10_000,
+    env: { ...process.env, SMOKE_MODEL_ID: "no-such-alias" },
+  });
+  expect(result.stderr).toBe("");
+});
 
 it.each([
   { baseUrl: "", apiKey: "test-key", message: "Set LITELLM_BASE_URL and LITELLM_API_KEY" },

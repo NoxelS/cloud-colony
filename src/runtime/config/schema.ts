@@ -51,15 +51,19 @@ export const colonistSchema = z
         provider: z.literal("litellm", {
           error: 'must be "litellm". No other provider is wired yet; copy configs/colonist.yaml.',
         }),
-        name: z.string().min(1).meta({
+        id: z.string().min(1).meta({
           description:
-            "Human-readable label for display only. It does not select the model: the model ID and token budget stay hardcoded in the runtime.",
+            "LiteLLM model_name sent in every request. It must match a model_name in LiteLLM's model_list, and the colonist's virtual key must be allowed to call it.",
+        }),
+        name: z.string().min(1).optional().meta({
+          description:
+            "Human-readable label for display only. Defaults to model.id. It does not select the model; model.id does.",
         }),
       })
       .strict()
       .meta({
         description:
-          "Model identity. The provider is consumed; the name is a display label only. The model ID and token budget stay hardcoded in the runtime.",
+          "Model identity. The provider and id select the model; the name is an optional display label. The token budget stays hardcoded in the runtime.",
       }),
     server: z
       .object({

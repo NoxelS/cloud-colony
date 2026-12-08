@@ -21,7 +21,8 @@ metadata:
   description: A test colonist.
 model:
   provider: litellm
-  name: Qwen 3.8 27B
+  id: qwen4-35b-a3b
+  name: Qwen 4 35B A3B
 server:
   port: 8080
 `;
@@ -49,6 +50,19 @@ it("rejects a missing metadata.id", () => {
   const source = valid.replace("  id: my-colonist\n", "");
   const file = write("colonist.yaml", source);
   expect(() => parseConfig(file, source)).toThrow(/metadata\.id/u);
+});
+
+it("rejects a missing model.id", () => {
+  const source = valid.replace("  id: qwen4-35b-a3b\n", "");
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(/model\.id/u);
+});
+
+it("accepts a model.id LiteLLM does not expose", () => {
+  // The alias contract belongs to LiteLLM; a config naming an unknown alias still parses.
+  const source = valid.replace("id: qwen4-35b-a3b", "id: no-such-alias");
+  const file = write("colonist.yaml", source);
+  expect(parseConfig(file, source).model.id).toBe("no-such-alias");
 });
 
 it("rejects a bad server.port", () => {
@@ -103,7 +117,7 @@ it("reports a YAML parse error with its real line number", () => {
   const source = `${valid}\tbad-indent: true
 `;
   const file = write("colonist.yaml", source);
-  expect(() => parseConfig(file, source)).toThrow(/line 11/u);
+  expect(() => parseConfig(file, source)).toThrow(/line 12/u);
 });
 
 it("resolves the config path from --config or COLONIST_CONFIG", () => {

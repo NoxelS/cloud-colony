@@ -141,7 +141,8 @@ metadata:
   version: 9.9.9
 model:
   provider: litellm
-  name: Qwen 3.8 27B
+  id: qwen4-35b-a3b
+  name: Qwen 4 35B A3B
 server:
   port: 8080
 `;
