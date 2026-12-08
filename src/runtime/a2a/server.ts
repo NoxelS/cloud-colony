@@ -41,6 +41,11 @@ export async function startA2aServer(
     }
   }
 
+  // Build the card before listening: a throwing factory must reject startup without leaving a
+  // bound socket behind. The composition already happened, so nothing here can fail after the
+  // listener is up.
+  const metadata = createCard();
+
   const app = express();
   app.disable("x-powered-by");
   const server = createServer(app);
@@ -50,7 +55,7 @@ export async function startA2aServer(
   if (!address || typeof address === "string") throw new Error("Expected a TCP listener.");
 
   const card: AgentCard = {
-    ...createCard(),
+    ...metadata,
     supportedInterfaces: [
       {
         url: baseUrl?.href ?? `http://127.0.0.1:${address.port}/`,

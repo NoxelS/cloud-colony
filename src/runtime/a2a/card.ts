@@ -29,7 +29,12 @@ function cardName(id: string): string {
     .join(" ");
 }
 
-/** Merge each contribution's flags over the runtime defaults; extensions accumulate in order. */
+/**
+ * Merge each contribution's flags over the runtime defaults; extensions accumulate in order.
+ * The executor rejects streaming, push notifications, and extended cards, so a contribution may
+ * only confirm a flag the runtime already serves false. Advertising anything else would put the
+ * card ahead of the handler.
+ */
 function mergeCapabilities(contributions: readonly CapabilityContributions[]): AgentCapabilities {
   const merged: AgentCapabilities = {
     streaming: false,
@@ -40,9 +45,18 @@ function mergeCapabilities(contributions: readonly CapabilityContributions[]): A
   for (const entry of contributions) {
     const flags = entry.capabilities;
     if (!flags) continue;
-    if (flags.streaming !== undefined) merged.streaming = flags.streaming;
-    if (flags.pushNotifications !== undefined) merged.pushNotifications = flags.pushNotifications;
-    if (flags.extendedAgentCard !== undefined) merged.extendedAgentCard = flags.extendedAgentCard;
+    for (const flag of ["streaming", "pushNotifications", "extendedAgentCard"] as const) {
+      const value = flags[flag];
+      if (value === undefined) continue;
+      if (value !== false) {
+        throw new Error(
+          `capability '${entry.id}' contributes ${flag}, which this runtime does not implement. ` +
+            "The executor rejects streaming, push notifications, and extended agent cards, " +
+            "so the card must not advertise them.",
+        );
+      }
+      merged[flag] = value;
+    }
   }
   return merged;
 }
@@ -60,6 +74,25 @@ export function buildAgentCard(input: {
   const { config, composition } = input;
   const name = cardName(config.metadata.id);
   const description = config.metadata.description;
+  const contributedSkills = composition.cardContributions.flatMap((entry) => entry.skills ?? []);
+  // The base skill carries the colonist id, so a contribution reusing it would make the card
+  // ambiguous. Reject the collision instead of serving two skills under one id.
+  const duplicate = contributedSkills.find(({ id }) => id === config.metadata.id);
+  if (duplicate) {
+    throw new Error(
+      `capability skill '${duplicate.id}' collides with the base skill id '${config.metadata.id}'. ` +
+        "Skill ids must be unique across the card.",
+    );
+  }
+  const seen = new Set<string>();
+  for (const skill of contributedSkills) {
+    if (seen.has(skill.id)) {
+      throw new Error(
+        `Duplicate contributed skill id '${skill.id}'. Skill ids must be unique across the card.`,
+      );
+    }
+    seen.add(skill.id);
+  }
   return {
     name,
     description,
@@ -84,7 +117,7 @@ export function buildAgentCard(input: {
         outputModes: ["text/plain"],
         securityRequirements: [],
       },
-      ...composition.cardContributions.flatMap((entry) => entry.skills ?? []),
+      ...contributedSkills,
     ],
   };
 }

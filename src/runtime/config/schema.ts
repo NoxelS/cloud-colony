@@ -53,13 +53,13 @@ export const colonistSchema = z
         }),
         name: z.string().min(1).meta({
           description:
-            "Human-readable model label the runtime names the model with. The model ID and token budget stay hardcoded.",
+            "Human-readable label for display only. It does not select the model: the model ID and token budget stay hardcoded in the runtime.",
         }),
       })
       .strict()
       .meta({
         description:
-          "Model identity. The provider and the label are consumed; the model ID and token budget stay hardcoded in the runtime.",
+          "Model identity. The provider is consumed; the name is a display label only. The model ID and token budget stay hardcoded in the runtime.",
       }),
     server: z
       .object({

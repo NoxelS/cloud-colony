@@ -16,8 +16,9 @@ export interface CapabilityEgress {
   readonly port: number;
 }
 
-/** What an enabled capability adds to the agent card. */
+/** What an enabled capability adds to the agent card. The id names the contributor in errors. */
 export interface CapabilityContributions {
+  readonly id: CapabilityId;
   readonly skills?: AgentSkill[];
   readonly capabilities?: Partial<AgentCapabilities>;
 }
