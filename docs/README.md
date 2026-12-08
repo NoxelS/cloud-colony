@@ -34,7 +34,7 @@ node --env-file=.env dist/agents/colonist/index.js
 | `pnpm format`          | Apply formatting and safe fixes                                      |
 | `pnpm typecheck`       | Check application, test, and configuration types                     |
 | `pnpm test`            | Build and smoke-test the compiled entrypoint                         |
-| `pnpm check`           | Run linting, type checking, tests, and the deploy manifest check     |
+| `pnpm check`           | Run linting, type checking, and tests (no Docker daemon needed)      |
 | `pnpm check:infra`     | Validate workflows and the colonist Dockerfile with pinned linters   |
 | `pnpm check:deploy`    | Validate the deploy/kustomize manifests and their rendered output    |
 | `pnpm check:container` | Build and smoke-test the local container                             |

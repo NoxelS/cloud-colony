@@ -1,11 +1,21 @@
-# The directory sisyphus deploys. Flux consumes this path; the namespace and name prefix keep
-# the colonist resources isolated from anything else in the cluster repo.
+# The directory a consumer deploys. The namespace and name prefix keep the colonist resources
+# isolated from anything else in the cluster repo. See deploy/README.md for the Flux
+# GitRepository/Kustomization change a consumer needs to point at this path.
+#
+# The colonist config is a content-hashed ConfigMap (configMapGenerator): a change to colonist.yaml
+# produces a new ConfigMap name, which rolls the pods, because the runtime reads its config only at
+# startup. A fixed ConfigMap name would leave the old config running after a Flux update.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: cloud-colony
 namePrefix: colonist-
 resources:
-  - configmap.yaml
   - deployment.yaml
   - service.yaml
   - networkpolicy.yaml
+configMapGenerator:
+  - name: colonist-config
+    files:
+      - colonist.yaml
+generatorOptions:
+  disableNameSuffixHash: false
