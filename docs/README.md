@@ -105,16 +105,34 @@ When deploying, run the published image by digest in a one-replica Deployment be
 
 Allow LiteLLM egress to the colonist and colonist ingress from LiteLLM on TCP 8080. Allow colonist egress to LiteLLM and LiteLLM ingress from the colonist on TCP 4000, as well as colonist egress to cluster DNS. Keep the colonist Service private because the local A2A listener relies on the network boundary. Clients authenticate at LiteLLM.
 
-In the LiteLLM HelmRelease, add the following under `values.proxy_config`. This example assumes a Service named `colonist` in the `cloud-colony` namespace. The colonist serves the card itself at `/.well-known/agent-card.json`, derived from the mounted config, so the registry entry carries only the URL: name, description, version, skills, and capability flags all come from the served card. LiteLLM's registry loader skips any entry without `agent_card_params`, and the A2A routing path reads the upstream URL from `agent_card_params.url`, so a bare top-level `url` never registers.
+In the LiteLLM HelmRelease, add the following under `values.proxy_config`. This example assumes a Service named `colonist` in the `cloud-colony` namespace. The colonist serves the card itself at `/.well-known/agent-card.json`, derived from the mounted config; that served card is the source of truth. LiteLLM's registry loader skips any entry without `agent_card_params`, and the A2A routing path reads the upstream URL from `agent_card_params.url`, so a bare top-level `url` never registers.
+
+LiteLLM 1.110.x does not fetch the colonist's card. Its proxy serves the configured `agent_card_params` fields verbatim, rewriting only the URL to point at the proxy, and fills in defaults for anything the entry omits. A URL-only entry therefore registers but serves a card that lacks the colonist's name, description, version, skills, and capability flags. Until a LiteLLM upgrade re-syncs the upstream card, regenerate the entry from the served card at deploy time — fetch `/.well-known/agent-card.json` and write its fields into `agent_card_params` — so the copy the proxy serves matches the colonist. This duplication is a known limitation of LiteLLM 1.110.x, not a solved problem; whoever upgrades LiteLLM should drop it.
+
+The entry below shows the shape with the duplication in place. Generate the field values from the served card, not by hand.
 
 ```yaml
 agents:
   - agent_name: colonist
     agent_card_params:
+      name: Colonist
+      description: Returns a model-generated greeting.
       url: http://colonist.cloud-colony.svc.cluster.local:8080/
+      protocolVersion: "1.0"
+      version: "0.0.0"
+      capabilities:
+        streaming: false
+      defaultInputModes: [text/plain]
+      defaultOutputModes: [text/plain]
+      skills:
+        - id: colonist
+          name: Colonist
+          description: Returns a model-generated greeting.
+          tags: []
+          examples: []
 ```
 
-The static entry does not re-sync the upstream card: the card LiteLLM serves at `/a2a/colonist/.well-known/agent-card.json` is synthesised from the stored entry, with defaults filling in anything the entry omits. Operators verify against the live card at the colonist's own `/.well-known/agent-card.json`, and re-register or update the entry when the colonist's card changes. The served card for the reference config is the committed golden file, `tests/contract/card.golden.json`: name and description from `metadata`, version from the runtime package version unless the config overrides it, `text/plain` input and output modes, and the base text-generation skill plus the skills and capability flags every enabled capability contributes. The card JSON is byte-stable across runs, so #12 can document it and CI can diff it.
+The served card for the reference config is the committed golden file, `tests/contract/card.golden.json`: name and description from `metadata`, version from the runtime package version unless the config overrides it, `text/plain` input and output modes, and the base text-generation skill plus the skills and capability flags every enabled capability contributes. The card JSON is byte-stable across runs, so #12 can document it and CI can diff it.
 
 Verify the colonist through `GET /v1/agents` and `GET /a2a/colonist/.well-known/agent-card.json` on `https://ai.noel.fyi`. Check that the card advertises the public HTTPS gateway URL, that a permitted virtual key receives a greeting there, and that a restricted key without the colonist grant is denied. Review existing unrestricted keys before onboarding the colonist.
 
