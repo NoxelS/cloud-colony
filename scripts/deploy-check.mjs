@@ -366,4 +366,14 @@ assert.equal(
   "the Deployment volume must reference the hashed ConfigMap name",
 );
 
+// The README carries copy-paste-into-the-cluster snippets (the reciprocal Cilium rules, the
+// LiteLLM agent_card_params entry, the multi-instance overlay). A mis-indented block is a defect
+// an operator pastes straight into sisyphus, so every fenced yaml block must parse.
+const readme = readFileSync(fileURLToPath(new URL("../deploy/README.md", import.meta.url)), "utf8");
+const yamlBlocks = [...readme.matchAll(/```yaml\n([\s\S]*?)```/gu)].map((match) => match[1]);
+assert.ok(yamlBlocks.length > 0, "the README must carry yaml examples");
+for (const [index, block] of yamlBlocks.entries()) {
+  assert.doesNotThrow(() => parse(block), `deploy/README.md yaml block ${index + 1} must parse`);
+}
+
 console.log("Deploy manifests valid.");
