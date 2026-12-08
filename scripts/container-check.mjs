@@ -38,6 +38,13 @@ assert.equal(
   "Dockerfile and packageManager must use the same pinned pnpm version",
 );
 
+// Qemu-emulated architectures run the same smoke test far slower than the native one, so the
+// fixture's own deadline grows with the platform. A hang still fails the run, just later.
+const nativeArch = process.arch === "x64" ? "amd64" : process.arch;
+// No --platform means Docker picks the host architecture, which is the native one.
+const smokeDeadlineMs =
+  values.platform?.split("/")[1] === nativeArch || !values.platform ? 8_000 : 30_000;
+
 function docker(args, { capture = false, timeout = 120_000 } = {}) {
   const result = spawnSync("docker", args, {
     cwd: root,
@@ -119,11 +126,13 @@ docker(
     ...configArgs,
     "--mount",
     `type=bind,src=${fixture},dst=/smoke-test.mjs,readonly`,
+    "--env",
+    `COLONIST_SMOKE_DEADLINE_MS=${smokeDeadlineMs}`,
     values.tag,
     "node",
     "/smoke-test.mjs",
   ],
-  { capture: true, timeout: 30_000 },
+  { capture: true, timeout: smokeDeadlineMs + 30_000 },
 );
 console.log(
   `Container smoke test passed: ${values.tag}${values.platform ? ` (${values.platform})` : ""}`,
