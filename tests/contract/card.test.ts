@@ -6,7 +6,7 @@ import { buildAgentCard } from "../../src/runtime/a2a/card.js";
 import { createTextMessageHandler } from "../../src/runtime/a2a/executor.js";
 import { startA2aServer } from "../../src/runtime/a2a/server.js";
 import { type Composition, compose } from "../../src/runtime/capabilities/compose.js";
-import { type ColonistConfig, loadConfig } from "../../src/runtime/config/load.js";
+import { loadConfig, parseConfig } from "../../src/runtime/config/load.js";
 
 // The test file sits in tests/contract/, so the repository root is three levels up.
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -72,10 +72,21 @@ it("changes the card when a capability contributes, with no code change", () => 
 });
 
 it("serves the version the config overrides", () => {
-  const overridden: ColonistConfig = {
-    ...config,
-    metadata: { ...config.metadata, version: "9.9.9" },
-  };
+  // Parse a real config with a version override, so the test proves the schema accepts
+  // `metadata.version` end to end, not just that buildAgentCard reads the field.
+  const source = `apiVersion: cloud-colony/v1
+kind: Colonist
+metadata:
+  id: version-test
+  description: A version-override test.
+  version: 9.9.9
+model:
+  provider: litellm
+  name: Qwen 3.8 27B
+server:
+  port: 8080
+`;
+  const overridden = parseConfig("colonist.yaml", source);
   const overriddenComposition = compose(overridden.capabilities, { env: {}, config: overridden });
   expect(buildAgentCard({ config: overridden, composition: overriddenComposition }).version).toBe(
     "9.9.9",
