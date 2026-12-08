@@ -372,6 +372,8 @@ it("discovers peers concurrently and keeps allow-list order", async () => {
   const peers = peersOf(composition);
   const discovered = await peers.discover();
   expect(discovered.map(({ name }) => name)).toEqual(["one", "three"]);
+  // Every peer was requested, so no handler was left waiting on the barrier.
+  expect([...started].sort()).toEqual([...allow].sort());
 });
 
 it("uses gatewayBaseUrl as the gateway origin when the config sets one", async () => {

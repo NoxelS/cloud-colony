@@ -104,8 +104,10 @@ async function fetchSafely(url: URL, init: RequestInit): Promise<Response> {
 /**
  * One request, following at most one redirect and only within the peer's own path.
  *
- * LiteLLM registers `POST /a2a/{agent_id}` and `GET /a2a/{agent_id}/.well-known/agent-card.json`
- * exactly (`litellm/proxy/agent_endpoints/a2a_endpoints.py`), so neither call normally redirects.
+ * LiteLLM registers `POST /a2a/{agent_id}` on its `jsonrpc_router` (no prefix) and
+ * `GET /a2a/{agent_id}/.well-known/agent-card.json`, both exactly
+ * (`litellm/proxy/agent_endpoints/a2a_endpoints.py`), so neither call normally redirects.
+ * `/a2a/{agent_id}/message/send` is the same handler under a second path, not the only one.
  * An ingress in front of the gateway can still add one, and following it blindly would replay the
  * prompt at whatever host the `Location` names. A redirect that leaves the origin or the peer's
  * path, a second hop, or a status that would rewrite `POST` to `GET` all fail instead.
