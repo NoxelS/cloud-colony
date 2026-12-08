@@ -101,9 +101,18 @@ capabilities:
 
 `allow` is required and non-empty, and every name must match `^[a-z0-9-]+$` because it becomes a URL path segment at the gateway and a skill id on the card. `gatewayBaseUrl` is optional; without it the gateway is the origin of `LITELLM_BASE_URL` with its `/v1` path dropped, so `POST <origin>/a2a/<peer>` and `<origin>/a2a/<peer>/.well-known/agent-card.json` are the two paths used. Peer traffic needs no egress beyond LiteLLM; an override adds a destination `config explain` names under required egress.
 
-At boot the colonist fetches each allowed peer's card through the gateway with a five-second timeout per peer. A peer that does not answer is logged and left out of the card; it never stops the process. Each reachable peer contributes one `delegate-<peer>` skill, so the served card shows the real topology.
+At boot the colonist fetches every allowed peer's card through the gateway concurrently, against a single five-second budget. A peer that does not answer, or answers with something that is not an agent card, is logged and left out of the card; it never stops the process and never delays the listener past its liveness window. Each reachable peer contributes one `delegate-<peer>` skill, so the served card shows the real topology.
 
-To delegate, send a `SendMessage` whose `metadata.delegate` names an allowlisted peer. The message is forwarded once through the gateway with the colonist's own LiteLLM key and the peer's text reply is returned. A peer outside the allow list, an unknown peer, or an unreachable peer returns one A2A error; there is no retry and no direct pod-to-pod call. A config without `capabilities.peers` behaves exactly as before and needs no extra secret.
+To delegate, send a `SendMessage` whose `params.metadata.delegate` names an allowlisted peer:
+
+```sh
+curl -fsS http://127.0.0.1:8080/ \
+  -H 'Content-Type: application/json' \
+  -H 'A2A-Version: 1.0' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"metadata":{"delegate":"hello-world"},"message":{"messageId":"1","role":"ROLE_USER","parts":[{"text":"Hello"}]}}}'
+```
+
+The message is forwarded once through the gateway with the colonist's own LiteLLM key and the peer's text reply is returned. `message.metadata.delegate` is also accepted, but `params.metadata` is the documented place; a message that names no peer is answered by the local model as before. A peer outside the allow list, an unknown peer, or an unreachable peer returns one A2A error; there is no retry and no direct pod-to-pod call. A config without `capabilities.peers` behaves exactly as before and needs no extra secret.
 
 ## Local A2A chat
 

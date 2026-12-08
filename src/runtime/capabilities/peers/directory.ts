@@ -1,26 +1,24 @@
 import type { AgentSkill } from "@a2a-js/sdk";
-import { RequestMalformedError } from "@a2a-js/sdk/errors";
+import { A2AError, RequestMalformedError } from "@a2a-js/sdk/errors";
 import { z } from "zod";
 import type { Capability } from "../contract.js";
 import { httpOriginOf, isHttpOrigin, originHint } from "../origin.js";
-import { createPeerClient, type PeerClient } from "./client.js";
-
-/** Discovery budget per peer. A slow peer must not hold the listener open. */
-const DISCOVERY_TIMEOUT_MS = 5_000;
+import { createPeerClient, PEER_NAME, type PeerClient, peerRequest, peerUrl } from "./client.js";
 
 /**
- * The path LiteLLM routes a peer on, relative to the gateway origin. Issue #9 and the Sisyphus
- * docs both name `/a2a/<agent>`; sisyphus itself is out of scope, so this is the assumed shape.
- * shortcut: assumes the gateway mounts A2A at the origin root, so a subpath-mounted gateway loses
- * its prefix. Upgrade when a deployment needs one.
+ * Overall discovery budget. Fetches run concurrently against one shared deadline, so a peer that
+ * hangs costs this budget once instead of once per peer: the listener has to open inside the
+ * deployment's liveness window (initialDelay 5s, three 10s periods).
  */
-const A2A_PATH = "a2a";
+const DISCOVERY_TIMEOUT_MS = 5_000;
+
+const CARD_PATH = "/.well-known/agent-card.json";
 
 /** The A2A extension a caller names to delegate. Announced on the card, enforced by `metadata`. */
 export const DELEGATE_EXTENSION = {
   uri: "cloud-colony/a2a-delegate/v1",
   description:
-    "Set metadata.delegate to an allowlisted peer name to forward the message to that colonist through the LiteLLM gateway.",
+    "Set params.metadata.delegate to an allowlisted peer name to forward the message to that colonist through the LiteLLM gateway.",
   required: false,
   params: undefined,
 } as const;
@@ -39,19 +37,40 @@ export const peersBlock = z
       .array(
         z
           .string()
-          .regex(/^[a-z0-9-]+$/, {
+          .regex(PEER_NAME, {
             error:
               "must contain only lowercase letters, digits, and hyphens, because a peer name becomes a URL path segment.",
           })
           .min(1),
       )
-      .min(1, { error: "must name at least one peer." }),
+      .min(1, { error: "must name at least one peer." })
+      // Two entries for one peer would contribute two `delegate-<peer>` skills, which the card
+      // rejects as a duplicate id at boot. Fail here, where the config is still the operator's.
+      .refine((names) => new Set(names).size === names.length, {
+        error:
+          "must not name the same peer twice, because each peer contributes one delegate skill.",
+      }),
     gatewayBaseUrl: z.string().refine(isHttpOrigin, { error: originHint }).optional(),
   })
   .strict();
 
 /** The parsed `peers` block, so the schema and the type cannot drift apart. */
 export type PeersConfig = z.infer<typeof peersBlock>;
+
+/**
+ * The parts of a peer's card this colonist advertises. Anything else in the card is ignored.
+ *
+ * LiteLLM 1.110.x forwards the configured `agent_card_params` verbatim, and that example omits
+ * `supportedInterfaces`, so the field is type-checked only when present rather than required.
+ */
+const cardSchema = z
+  .object({
+    name: z.string().min(1),
+    description: z.string().optional(),
+    skills: z.array(z.object({ id: z.string().min(1), name: z.string() }).loose()).default([]),
+    supportedInterfaces: z.array(z.unknown()).optional(),
+  })
+  .loose();
 
 /** What the peers capability resolves at boot, before any request is made. */
 export interface PeersCapability extends Capability {
@@ -76,9 +95,25 @@ export interface PeerInfo {
   readonly skills: readonly string[];
 }
 
-/** The absolute URL the gateway serves one peer at. */
-export function peerUrl(gateway: URL, peer: string, suffix = ""): URL {
-  return new URL(`${A2A_PATH}/${peer}${suffix}`, gateway);
+/** Where a caller asked for a peer: the documented request metadata first, the message as a fallback. */
+export type DelegateRequest =
+  | { readonly kind: "none" }
+  | { readonly kind: "peer"; readonly peer: string }
+  | { readonly kind: "invalid"; readonly reason: string };
+
+export function delegateFrom(
+  requestMetadata: Record<string, unknown> | undefined,
+  messageMetadata: Record<string, unknown> | undefined,
+): DelegateRequest {
+  const value = requestMetadata?.delegate ?? messageMetadata?.delegate;
+  if (value === undefined) return { kind: "none" };
+  if (typeof value !== "string" || !PEER_NAME.test(value)) {
+    return {
+      kind: "invalid",
+      reason: "metadata.delegate must name a peer using lowercase letters, digits, and hyphens.",
+    };
+  }
+  return { kind: "peer", peer: value };
 }
 
 /**
@@ -140,7 +175,7 @@ export async function delegateText(
   peer: string,
   text: string,
 ): Promise<string> {
-  if (!peers.isAllowed(peer)) {
+  if (!PEER_NAME.test(peer) || !peers.isAllowed(peer)) {
     throw new RequestMalformedError(
       `Peer '${peer}' is not in capabilities.peers.allow. Add it to the config to delegate to it.`,
     );
@@ -148,11 +183,12 @@ export async function delegateText(
   try {
     return await peers.client.send(peer, text);
   } catch (error) {
+    // An A2A error already names the peer and the rule it broke; wrapping it would restate both.
+    if (error instanceof A2AError) throw error;
     // The peer is unreachable or answered with an error. Report it once; a retry would only repeat
     // the same failure through the same gateway.
-    throw new RequestMalformedError(
-      `Peer '${peer}' did not answer: ${error instanceof Error ? error.message : "an unknown error."}`,
-    );
+    const reason = error instanceof Error ? error.message : "an unknown error";
+    throw new RequestMalformedError(`Peer '${peer}' did not answer: ${reason}.`);
   }
 }
 
@@ -161,47 +197,60 @@ function egressOf(gateway: URL): { host: string; port: number } {
   return { host: gateway.hostname, port: Number(port) };
 }
 
+/** A discovered peer, or why it is absent from the card. */
+type Discovery =
+  | { readonly card: { readonly description: string; readonly skills: readonly string[] } }
+  | { readonly reason: string };
+
 /**
- * Fetch each allowed peer's card through the gateway. A peer that fails is reported and left out;
- * one unreachable peer must not stop the colonist from serving.
+ * Fetch each allowed peer's card through the gateway, concurrently and against one deadline. A
+ * peer that fails is reported and left out; one unreachable peer must not stop the colonist from
+ * serving, and the order of the allow list is preserved so the card is byte-stable.
  */
 async function discoverPeers(
   gateway: URL,
   apiKey: string,
   allow: readonly string[],
 ): Promise<PeerInfo[]> {
-  const discovered: PeerInfo[] = [];
-  for (const name of allow) {
-    const card = await fetchPeerCard(gateway, apiKey, name);
-    if (!card) {
-      console.warn(`Peer '${name}' did not answer discovery; it is absent from the card.`);
-      continue;
-    }
-    discovered.push({
-      name,
-      description: card.description || `Delegate to the ${name} colonist.`,
-      skills: (card.skills ?? []).map((skill) => skill.id),
-    });
-  }
-  return discovered;
+  const signal = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
+  const outcomes = await Promise.all(
+    allow.map((name) => fetchPeerCard(gateway, apiKey, name, signal)),
+  );
+  return allow.flatMap((name, index) => {
+    const outcome = outcomes[index];
+    if (!outcome) return [];
+    if ("card" in outcome) return [{ name, ...outcome.card }];
+    console.warn(`Peer '${name}' is absent from the card: ${outcome.reason}.`);
+    return [];
+  });
 }
 
 async function fetchPeerCard(
   gateway: URL,
   apiKey: string,
   name: string,
-): Promise<{ description?: string; skills?: AgentSkill[] } | undefined> {
+  signal: AbortSignal,
+): Promise<Discovery> {
+  let response: Response;
   try {
-    const response = await fetch(peerUrl(gateway, name, "/.well-known/agent-card.json"), {
-      headers: { Authorization: `Bearer ${apiKey}`, "A2A-Version": "1.0" },
-      signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
-    });
-    if (!response.ok) return undefined;
-    return (await response.json()) as { description?: string; skills?: AgentSkill[] };
-  } catch {
-    // A timeout or a refused connection is the same outcome for the card: the peer is not reachable.
-    return undefined;
+    response = await peerRequest(
+      peerUrl(gateway, name, CARD_PATH),
+      { headers: { Authorization: `Bearer ${apiKey}`, "A2A-Version": "1.0" }, signal },
+      "GET",
+    );
+  } catch (error) {
+    // Already a failure class or a redirect refusal, never a header value.
+    return { reason: error instanceof Error ? error.message : "could not be reached" };
   }
+  if (!response.ok) return { reason: `answered with HTTP ${response.status}` };
+  const card = cardSchema.safeParse(await response.json().catch(() => undefined));
+  if (!card.success) return { reason: "did not return an agent card" };
+  return {
+    card: {
+      description: card.data.description ?? `Delegate to the ${name} colonist.`,
+      skills: card.data.skills.map((skill) => skill.id),
+    },
+  };
 }
 
 /** One `delegate-<peer>` skill per reachable peer, in allow-list order. */

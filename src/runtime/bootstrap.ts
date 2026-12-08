@@ -1,10 +1,11 @@
 import { RequestMalformedError } from "@a2a-js/sdk/errors";
 import { BACKGROUND_CONTEXT, withTelemetry } from "@earendil-works/chord/context";
 import { buildAgentCard } from "./a2a/card.js";
-import { createTextMessageHandler } from "./a2a/executor.js";
+import { createTextMessageHandler, type TextRequest } from "./a2a/executor.js";
 import { startA2aServer } from "./a2a/server.js";
 import { type Composition, compose } from "./capabilities/compose.js";
 import {
+  delegateFrom,
   delegateSkills,
   delegateText,
   isPeersCapability,
@@ -15,6 +16,37 @@ import { readLiteLlmConfig } from "./litellm-config.js";
 import { createTextGenerator, systemInstructions, textPart, userMessage } from "./llm/client.js";
 import { createLiteLlmModel } from "./llm/model.js";
 import { LensOtlpTelemetry } from "./telemetry/lens-otlp.js";
+
+export interface MessageReplyDeps {
+  readonly peers: PeersCapability | undefined;
+  /** The local model path, used when the message names no peer. */
+  readonly generate: () => Promise<string>;
+}
+
+/**
+ * The reply the colonist gives a `SendMessage`: the peer's text when the caller named one, the local
+ * model otherwise. Exported so the delegation decision is exercised end to end, not restated by a
+ * test.
+ */
+export function createMessageReply(
+  deps: MessageReplyDeps,
+): (request: TextRequest) => Promise<string> {
+  return async ({ text, message, metadata }) => {
+    const delegate = delegateFrom(metadata, message.metadata);
+    if (delegate.kind === "invalid") throw new RequestMalformedError(delegate.reason);
+    if (delegate.kind === "peer") {
+      // Delegation is opt-in per message, and a colonist that may delegate still answers its own
+      // prompts. Only a message that names a peer is forwarded.
+      if (!deps.peers) {
+        throw new RequestMalformedError(
+          "Delegation needs capabilities.peers, which this config does not enable.",
+        );
+      }
+      return await delegateText(deps.peers, delegate.peer, text);
+    }
+    return await deps.generate();
+  };
+}
 
 export async function bootstrap(argv: string[]): Promise<void> {
   const file = configPath(argv, process.env);
@@ -38,45 +70,38 @@ export async function bootstrap(argv: string[]): Promise<void> {
   const generate = createTextGenerator(models, model);
 
   // Discovery runs before the listener opens: the card must already name the peers that answered.
-  const served = await withDiscoveredPeers(composition, peers);
+  const served = await withPeerSkills(composition, peers);
+
+  const reply = createMessageReply({
+    peers,
+    generate: async () => {
+      try {
+        if (telemetry) {
+          return await telemetry.startSpan(
+            {
+              name: config.metadata.id,
+              attributes: {
+                "gen_ai.operation.name": "invoke_agent",
+                "gen_ai.agent.name": config.metadata.id,
+                "gen_ai.system_instructions": JSON.stringify([textPart(systemInstructions)]),
+                "gen_ai.input.messages": JSON.stringify([
+                  { role: "user", parts: [textPart(userMessage)] },
+                ]),
+              },
+            },
+            (span) => generate({ context: withTelemetry(span, BACKGROUND_CONTEXT) }),
+          );
+        }
+        return await generate({ context: BACKGROUND_CONTEXT });
+      } catch {
+        throw new Error("The model did not answer.");
+      }
+    },
+  });
 
   await startA2aServer(
     () => buildAgentCard({ config, composition: served }),
-    (card) =>
-      createTextMessageHandler(card, async (text, message) => {
-        const delegate = message.metadata?.delegate;
-        // Delegation is opt-in per message: a colonist that may delegate still answers its own
-        // prompts. Only a message that names a peer is forwarded.
-        if (delegate !== undefined && !peers) {
-          throw new RequestMalformedError(
-            "Delegation needs capabilities.peers, which this config does not enable.",
-          );
-        }
-        if (peers && typeof delegate === "string") {
-          return await delegateText(peers, delegate, text);
-        }
-        try {
-          if (telemetry) {
-            return await telemetry.startSpan(
-              {
-                name: config.metadata.id,
-                attributes: {
-                  "gen_ai.operation.name": "invoke_agent",
-                  "gen_ai.agent.name": config.metadata.id,
-                  "gen_ai.system_instructions": JSON.stringify([textPart(systemInstructions)]),
-                  "gen_ai.input.messages": JSON.stringify([
-                    { role: "user", parts: [textPart(userMessage)] },
-                  ]),
-                },
-              },
-              (span) => generate({ context: withTelemetry(span, BACKGROUND_CONTEXT) }),
-            );
-          }
-          return await generate({ context: BACKGROUND_CONTEXT });
-        } catch {
-          throw new Error("The model did not answer.");
-        }
-      }),
+    (card) => createTextMessageHandler(card, reply),
     {
       port: config.server.port,
       ...(config.server.baseUrl ? { baseUrl: config.server.baseUrl } : {}),
@@ -96,9 +121,9 @@ function peersCapability(composition: Composition): PeersCapability | undefined 
 /**
  * Discover the allowed peers and append one delegate skill per reachable peer. The composition is
  * spread rather than mutated, so `buildAgentCard` stays the single card builder and its duplicate
- * id guards still run.
+ * id guards still run. Exported so a test serves the card through this path, not a copy of it.
  */
-async function withDiscoveredPeers(
+export async function withPeerSkills(
   composition: Composition,
   peers: PeersCapability | undefined,
 ): Promise<Composition> {
