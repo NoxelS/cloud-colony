@@ -1,0 +1,11 @@
+apiVersion: cloud-colony/v1
+kind: Colonist
+metadata:
+  id: colonist
+  description: Returns a model-generated greeting.
+model:
+  provider: litellm
+  name: Qwen 3.8 27B
+server:
+  port: 8080
+  baseUrl: http://colonist-colonist.cloud-colony.svc.cluster.local:8080/

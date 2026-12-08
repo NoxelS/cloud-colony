@@ -1,0 +1,96 @@
+# One colonist per Deployment. The image digest is pinned by the consumer at consumption time; the
+# value below is the multi-platform manifest published from main (5a3c381, the first build after
+# the agent card is derived from config in #8). The colonist is a private, single-replica agent:
+# the Cilium policy in this directory is the network boundary the A2A listener relies on, so keep
+# exactly one replica and never expose the Service.
+#
+# The advertised origin comes from server.baseUrl in the mounted ConfigMap, not from an
+# environment override, so editing the ConfigMap is the only way to change the published URL.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: colonist
+  labels:
+    app.kubernetes.io/name: colonist
+    app.kubernetes.io/instance: colonist
+    app.kubernetes.io/part-of: cloud-colony
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: colonist
+      app.kubernetes.io/instance: colonist
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: colonist
+        app.kubernetes.io/instance: colonist
+        app.kubernetes.io/part-of: cloud-colony
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 40
+      containers:
+        - name: colonist
+          # Pinned by digest; the consumer bumps this on every published image.
+          image: ghcr.io/noxels/cloud-colony-colonist@sha256:0c046383813741ccef17f8794a91b42c7f73d439ea7c60a113e78f83ceed9fd3
+          imagePullPolicy: IfNotPresent
+          # One greeting request streams through pi-durable with a 30-second model timeout, so
+          # 250m request / 1 CPU limit leaves headroom for bursts without monopolizing a node.
+          resources:
+            requests:
+              cpu: 250m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            # The image never bakes a config; this path is the mounted ConfigMap below. The
+            # ConfigMap name is content-hashed by Kustomize, so a config change rolls the pods.
+            - name: COLONIST_CONFIG
+              value: /etc/colonist/colonist.yaml
+            - name: LITELLM_BASE_URL
+              value: http://litellm.litellm.svc.cluster.local:4000/v1
+          envFrom:
+            # SOPS-managed secret: LITELLM_API_KEY and, when tracing is configured,
+            # LENS_OTLP_ENDPOINT and LITELLM_TRACING_KEY.
+            - secretRef:
+                name: colonist-secrets
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: config
+              mountPath: /etc/colonist
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: colonist-config

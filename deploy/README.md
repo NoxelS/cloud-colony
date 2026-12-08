@@ -1,0 +1,292 @@
+# Deploying a colonist
+
+This directory is the artifact a cluster repo consumes. It is a Kustomize base, not a running
+deployment: nothing in this repository talks to a cluster, and the consumer decides how Flux
+points at it. See [Flux wiring](#flux-wiring) below for what a consumer must add.
+
+## What the consumer must supply
+
+Three things change in the consumer's cluster repo when a colonist is onboarded. Everything else
+— namespace, name prefix, probes, grace period, policy shape — comes from the manifests in this
+directory.
+
+### 1. Image digest
+
+The Deployment pins the published multi-platform image by digest. Bump the digest on every
+published image; the tag form (`sha-<commit>`, semver) must never be used.
+
+Before:
+
+```yaml
+image: ghcr.io/noxels/cloud-colony-colonist@sha256:<previous>
+```
+
+After:
+
+```yaml
+image: ghcr.io/noxels/cloud-colony-colonist@sha256:<new digest from the publish run>
+```
+
+The digest lives in `deploy/kustomize/colonist/deployment.yaml` and is copied into the consumer's
+Deployment. Find it in the `Publish colonist image` workflow summary on `main`
+(`Published ghcr.io/noxels/cloud-colony-colonist@sha256:…`).
+
+### 2. ConfigMap content
+
+The colonist config is a content-hashed ConfigMap produced by Kustomize `configMapGenerator` from
+`colonist.yaml`. The hash is deliberate: the runtime reads its config only at startup, so a fixed
+ConfigMap name would leave the old config running after a Flux update. A change to `colonist.yaml`
+produces a new ConfigMap name, which rolls the pods.
+
+Keep `server.baseUrl` pointed at the Service origin. The rendered Service name is
+`colonist-colonist` (the `colonist-` name prefix applied to the base name `colonist`), so the
+advertised origin uses that hostname.
+
+Before:
+
+```yaml
+# colonist.yaml
+server:
+  port: 8080
+```
+
+After:
+
+```yaml
+# colonist.yaml
+server:
+  port: 8080
+  baseUrl: http://colonist-colonist.cloud-colony.svc.cluster.local:8080/
+```
+
+### 3. SOPS-managed secrets
+
+The Deployment reads secrets through `envFrom`/`secretRef` (`colonist-secrets`). The consumer keeps
+the values SOPS-encrypted; the manifests only reference the Secret name. Required keys:
+- `LITELLM_API_KEY` — a dedicated model-scoped LiteLLM key. Required.
+- `LENS_OTLP_ENDPOINT` and `LITELLM_TRACING_KEY` — only when tracing is configured. Both must be
+  set together or the colonist fails at boot.
+
+Before (no secret exists):
+
+```yaml
+envFrom:
+  - secretRef:
+      name: colonist-secrets
+```
+
+After (SOPS-encrypted Secret, values omitted here):
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: colonist-secrets
+  namespace: cloud-colony
+stringData:
+  LITELLM_API_KEY: <model-scoped key>
+  LENS_OTLP_ENDPOINT: <the Lens OTLP endpoint, for example http://lens.lens.svc.cluster.local:4318/v1/traces>
+  LITELLM_TRACING_KEY: <tracing key>
+```
+
+## LiteLLM side of the contract
+
+The colonist serves its own A2A card at `/.well-known/agent-card.json`, derived from the mounted
+config; that served card is the source of truth. LiteLLM does not fetch it. In LiteLLM 1.110.x the
+proxy reads the configured `agent_card_params` entry and serves those fields verbatim, so a
+URL-only entry registers but serves a card that is just that URL. The `proxy_config.agents` entry
+must therefore carry the card fields, generated from the served card at deploy time (fetch
+`/.well-known/agent-card.json` and write its fields into `agent_card_params`), and regenerated
+whenever the colonist card changes. See the Sisyphus rollout section of `docs/README.md` for the
+full rationale and the golden card (`tests/contract/card.golden.json`) for the reference values.
+
+What the proxy rewrites versus passes through (`a2a_endpoints.py:get_agent_card`,
+`agent_card.py:point_agent_card_at_proxy`, `version_convert.py:normalize_agent_card`):
+- It reads `agent_card_params` directly and 404s when that entry is empty; it never fetches the
+  colonist's card.
+- The invocation path (`a2a_endpoints.py`, the `message/send` handler) reads
+  `agent_card_params["url"]` to locate the upstream backend, so the entry MUST carry a top-level
+  `url` pointing at the colonist. The served card rewrites that `url` to the proxy URL before
+  returning it, so the colonist origin is not leaked to A2A callers.
+- `point_agent_card_at_proxy` sets the top-level `url` to the proxy URL and rewrites
+  `supportedInterfaces[0].url` to the proxy URL, keeping any further interface entries. An A2A 1.0
+  client reads its transport from `supportedInterfaces`, so the entry must carry that field; the
+  colonist's served card supplies it.
+- `normalize_agent_card` converts the wire version to the served one, which
+  `_served_version` reads from `agent_card_params["protocolVersion"]`.
+
+The operator adjusts two things by hand: the top-level `url` (the colonist's in-cluster origin,
+which the proxy rewrites on the way out) and `protocolVersion`. Every other field is copied from
+the served card.
+
+The entry for this colonist, with the field values taken from the served card:
+
+```yaml
+agents:
+  - agent_name: colonist
+    agent_card_params:
+      # Top-level url: the colonist origin the proxy invokes and rewrites on the way out.
+      url: http://colonist-colonist.cloud-colony.svc.cluster.local:8080/
+      name: Colonist
+      description: Returns a model-generated greeting.
+      protocolVersion: "1.0"
+      version: "0.0.0"
+      capabilities:
+        streaming: false
+      defaultInputModes: [text/plain]
+      defaultOutputModes: [text/plain]
+      skills:
+        - id: colonist
+          name: Colonist
+          description: Returns a model-generated greeting.
+          tags: []
+          examples: []
+      # Transport for A2A 1.0 clients; the proxy rewrites supportedInterfaces[0].url.
+      supportedInterfaces:
+        - url: http://colonist-colonist.cloud-colony.svc.cluster.local:8080/
+          protocolBinding: JSONRPC
+          protocolVersion: "1.0"
+```
+
+## Reciprocal network policies
+
+The colonist policy in this directory only governs the colonist's own endpoints. Cilium policies
+are additive and the LiteLLM and Lens policies in the consumer's cluster repo allow traffic only
+from the previous agent (`hello-world`), so a new `colonist-*` pod cannot exchange requests or
+export traces until the consumer adds matching rules. The exact edits, by selector and port:
+
+### `infrastructure/litellm/network-policy.yaml`
+
+Add a colonist ingress rule so LiteLLM can reach the A2A endpoint, and a colonist egress rule so
+the colonist can reach LiteLLM. Both mirror the existing `hello-world` rules, selecting the
+colonist pods by `app.kubernetes.io/name: colonist` and `app.kubernetes.io/instance: colonist` in
+the `cloud-colony` namespace:
+
+```yaml
+# ingress: allow the colonist to reach LiteLLM on 4000
+- fromEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: cloud-colony
+        k8s:app.kubernetes.io/name: colonist
+        k8s:app.kubernetes.io/instance: colonist
+  toPorts:
+    - ports:
+        - port: "4000"
+          protocol: TCP
+# egress: allow LiteLLM to reach the colonist on 8080
+- toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: cloud-colony
+        k8s:app.kubernetes.io/name: colonist
+        k8s:app.kubernetes.io/instance: colonist
+  toPorts:
+    - ports:
+        - port: "8080"
+          protocol: TCP
+```
+
+### `infrastructure/lens/network-policy.yaml`
+
+Add a colonist ingress rule so the colonist can export traces to Lens on 4318, mirroring the
+existing `hello-world` rule:
+
+```yaml
+# ingress: allow the colonist to reach Lens on 4318
+- fromEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: cloud-colony
+        k8s:app.kubernetes.io/name: colonist
+        k8s:app.kubernetes.io/instance: colonist
+  toPorts:
+    - ports:
+        - port: "4318"
+          protocol: TCP
+```
+
+Without these edits the colonist boots but its model requests and trace exports are dropped by the
+LiteLLM and Lens policies.
+
+## Network policy
+
+`networkpolicy.yaml` is a CiliumNetworkPolicy. It allows ingress on 8080 from LiteLLM's pods
+(matched by `app.kubernetes.io/name: litellm` and `app.kubernetes.io/instance: litellm`, not the
+whole `litellm` namespace) and `host`, and egress only to LiteLLM (4000), the in-cluster Lens
+service (4318, when tracing is configured), and cluster DNS. There is no general internet egress.
+The LiteLLM and Lens selectors match the consumer's real pod labels; adjust them if the consumer
+runs those services under different names or labels.
+
+## Running more than one colonist
+
+The base ships one colonist instance: every resource is named `colonist` (rendered
+`colonist-colonist` by the name prefix) and labelled `app.kubernetes.io/instance: colonist`. The
+Deployment selector, the Service selector, and the policy endpoint selector all match that one
+instance label, so they bind together and nothing else.
+
+The name prefix differentiates resource _names_, not _labels_. Two instantiations of this base in
+the same namespace would both carry `instance: colonist` and therefore share one Service selector
+and one policy endpoint, cross-routing traffic between them. To run more than one colonist, give
+each a distinct instance value and a distinct resource name. An overlay does three things: a
+`labels:` transformer with `includeSelectors: true` rewrites the pod, Deployment, and Service
+labels and selectors; a `namePrefix` keeps the resource names unique; and a `patches:` entry
+rewrites the Cilium resource's `endpointSelector`, which the label transformer does not touch.
+Without the patch the second instance runs outside its policy. The patch path escapes the slash in
+the label key as `~1`, as JSON Pointer requires.
+
+```yaml
+# overlay/kustomization.yaml
+resources:
+  - ../../deploy/kustomize/colonist
+namePrefix: researcher-
+labels:
+  - pairs:
+      app.kubernetes.io/instance: researcher
+    includeSelectors: true
+patches:
+  - target:
+      kind: CiliumNetworkPolicy
+    patch: |-
+      - op: replace
+        path: /spec/endpointSelector/matchLabels/app.kubernetes.io~1instance
+        value: researcher
+```
+
+The reciprocal LiteLLM/Lens `fromEndpoints`/`toEndpoints` selectors in the consumer's cluster repo
+must then name the same instance value (`researcher`), or the policy stops matching.
+
+## Flux wiring
+
+This repository does not deploy anything. A consumer that wants Flux to reconcile this base adds a
+`GitRepository` pointing at this repository (or a mirror) and a `Kustomization` whose `path` is
+`deploy/kustomize/colonist`. For example, alongside the consumer's existing per-component
+Kustomizations:
+
+```yaml
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: colonist
+  namespace: flux-system
+spec:
+  interval: 10m
+  path: ./deploy/kustomize/colonist
+  prune: true
+  timeout: 5m
+  sourceRef:
+    kind: GitRepository
+    name: <the repository that holds this base>
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
+```
+
+The `cloud-colony` namespace and the `colonist-secrets` Secret must exist before the Kustomization
+reconciles; the base does not create them.
+
+## Validating
+
+`pnpm check:deploy` parses every manifest, asserts the contract from issue #11, and renders the
+kustomize output through Docker. It fails on a broken manifest, for example a missing probe path,
+an egress rule widened to a CIDR, a Service selector that drops the instance label, or a config
+that stops advertising the rendered Service origin. It needs a Docker daemon, so it is a separate
+gate from the daemon-free `pnpm check`.

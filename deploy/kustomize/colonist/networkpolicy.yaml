@@ -1,0 +1,75 @@
+# Cilium policy for the colonist. The policy is the network boundary the private A2A listener
+# relies on: ingress only from LiteLLM and host probes, egress only to LiteLLM, the in-cluster
+# Lens service, and cluster DNS. No general internet egress.
+#
+# Selectors match the real sisyphus pods (see deploy/README.md for the reciprocal edits in the
+# litellm and lens policies). LiteLLM and Lens are addressed by app.kubernetes.io/name plus
+# app.kubernetes.io/instance, never by bare namespace, so a pod in those namespaces that is not
+# LiteLLM or Lens cannot reach (or be reached by) the colonist.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: colonist
+  labels:
+    app.kubernetes.io/name: colonist
+    app.kubernetes.io/part-of: cloud-colony
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: colonist
+      app.kubernetes.io/instance: colonist
+  ingress:
+    # LiteLLM reaches the A2A endpoint. Match LiteLLM's pods specifically, not every pod in the
+    # litellm namespace (which also runs PostgreSQL and Redis).
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: litellm
+            k8s:app.kubernetes.io/name: litellm
+            k8s:app.kubernetes.io/instance: litellm
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+    # Host probes (kubelet, node-level tooling) for /healthz and /readyz.
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+  egress:
+    # LiteLLM model traffic on 4000.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: litellm
+            k8s:app.kubernetes.io/name: litellm
+            k8s:app.kubernetes.io/instance: litellm
+      toPorts:
+        - ports:
+            - port: "4000"
+              protocol: TCP
+    # Lens OTLP export, only when LENS_OTLP_ENDPOINT and LITELLM_TRACING_KEY are configured.
+    # Lens runs in-cluster; select its pods on the OTLP/HTTP port.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: lens
+            k8s:app.kubernetes.io/instance: lens
+            k8s:app.kubernetes.io/component: lens
+      toPorts:
+        - ports:
+            - port: "4318"
+              protocol: TCP
+    # Cluster DNS. The kube-system DNS pods serve the cluster domain.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchPattern: "*"

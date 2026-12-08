@@ -24,6 +24,7 @@
     "test": "pnpm build && vitest run",
     "check": "pnpm lint && pnpm typecheck && pnpm test",
     "check:infra": "node scripts/lint-infra.mjs",
+    "check:deploy": "node scripts/deploy-check.mjs",
     "check:container": "node scripts/container-check.mjs",
     "colonist": "tsx src/cli/colonist.ts"
   },

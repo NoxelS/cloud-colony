@@ -13,11 +13,15 @@ Keep application changes small and include checks that exercise observable behav
 ```sh
 pnpm check
 pnpm check:infra
+pnpm check:deploy
 pnpm check:container --platform linux/amd64
 pnpm check:container --platform linux/arm64
 ```
 
-The last two commands need a running Docker daemon. `pnpm format` applies formatting and safe fixes. Commit intentional changes to `pnpm-lock.yaml` when updating dependencies.
+`pnpm check` is daemon-free (lint, type checking, and tests). `pnpm check:infra`,
+`pnpm check:deploy`, and the container checks need a running Docker daemon. `pnpm format` applies
+formatting and safe fixes. Commit intentional changes to `pnpm-lock.yaml` when updating
+dependencies.
 
 Use a Conventional Commit PR title, for example `chore: bootstrap Node tooling` or `fix: preserve task identity after restart`. Prefer squash merging so the PR title becomes the commit message.
 
