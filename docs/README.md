@@ -24,19 +24,19 @@ To run the production build:
 pnpm build
 node --env-file=.env dist/agents/colonist/index.js
 ```
-| Command                | Purpose                                                            |
-| ---------------------- | ------------------------------------------------------------------ |
-| `pnpm dev`             | Run the application and watch for source changes                   |
-| `pnpm build`           | Compile application JavaScript into `dist/`                        |
-| `pnpm start`           | Execute the compiled application                                   |
+| Command                | Purpose                                                              |
+| ---------------------- | -------------------------------------------------------------------- |
+| `pnpm dev`             | Run the application and watch for source changes                     |
+| `pnpm build`           | Compile application JavaScript into `dist/`                          |
+| `pnpm start`           | Execute the compiled application                                     |
 | `pnpm colonist`        | Validate configs, explain a config, and print the config JSON schema |
-| `pnpm lint`            | Check formatting, imports, and lint rules with Biome               |
-| `pnpm format`          | Apply formatting and safe fixes                                    |
-| `pnpm typecheck`       | Check application, test, and configuration types                   |
-| `pnpm test`            | Build and smoke-test the compiled entrypoint                       |
-| `pnpm check`           | Run linting, type checking, and tests                              |
-| `pnpm check:infra`     | Validate workflows and the colonist Dockerfile with pinned linters |
-| `pnpm check:container` | Build and smoke-test the local container                           |
+| `pnpm lint`            | Check formatting, imports, and lint rules with Biome                 |
+| `pnpm format`          | Apply formatting and safe fixes                                      |
+| `pnpm typecheck`       | Check application, test, and configuration types                     |
+| `pnpm test`            | Build and smoke-test the compiled entrypoint                         |
+| `pnpm check`           | Run linting, type checking, and tests                                |
+| `pnpm check:infra`     | Validate workflows and the colonist Dockerfile with pinned linters   |
+| `pnpm check:container` | Build and smoke-test the local container                             |
 
 The smoke tests launch the compiled application, discover its card, and invoke it over A2A against a local mock of LiteLLM. They cover concurrent greetings, invalid requests and configuration, provider rejection and recovery, `.env` loading, and shutdown. The container check runs the same fixture inside the image with external networking disabled.
 

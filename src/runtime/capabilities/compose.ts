@@ -4,6 +4,7 @@ import {
   type CapabilityEgress,
   type CapabilityId,
   capabilityEntry,
+  capabilityIds,
 } from "./contract.js";
 import type { ColonistCapabilities } from "./schema.js";
 
