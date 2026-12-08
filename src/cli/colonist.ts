@@ -2,8 +2,10 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { toJSONSchema } from "zod";
 import { compose } from "../runtime/capabilities/compose.js";
-import { loadConfig } from "../runtime/config/load.js";
+import { type InterpolationRecord, loadConfigDetail } from "../runtime/config/load.js";
 import { colonistSchema } from "../runtime/config/schema.js";
+
+const REDACTED = "***";
 
 function usage(): string {
   return [
@@ -23,12 +25,36 @@ function requirePath(command: string, value: string | undefined): string {
   return resolve(value);
 }
 
+/**
+ * Replace values that came from the environment. A config may interpolate a key, and printing that
+ * value would put a credential in a terminal or a log.
+ */
+function redact(value: unknown, interpolated: InterpolationRecord, path: string): unknown {
+  if (interpolated.substituted.has(path)) return REDACTED;
+  if (Array.isArray(value)) {
+    return value.map((item, index) => redact(item, interpolated, joinPath(path, index)));
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        redact(item, interpolated, joinPath(path, key)),
+      ]),
+    );
+  }
+  return value;
+}
+
+function joinPath(base: string, key: string | number): string {
+  return base ? `${base}.${key}` : String(key);
+}
+
 function explain(file: string): void {
-  const config = loadConfig(file);
+  const { config, interpolated } = loadConfigDetail(file);
   const composition = compose(config.capabilities, { env: process.env, config });
   const enabled = composition.enabled.map(({ id }) => id);
   console.log(`Resolved config: ${file}`);
-  console.log(JSON.stringify(config, null, 2));
+  console.log(JSON.stringify(redact(config, interpolated, ""), null, 2));
   console.log(
     `Capabilities: ${enabled.length > 0 ? enabled.join(", ") : "none (text generation only)."}`,
   );
@@ -56,7 +82,7 @@ function main(argv: string[]): void {
       explain(file);
       return;
     }
-    loadConfig(file);
+    loadConfigDetail(file);
     console.log(`${file}: valid colonist config.`);
     return;
   }
@@ -79,4 +105,11 @@ function main(argv: string[]): void {
   throw new Error(`Unknown command: ${command ?? "(none)"}.\n${usage()}`);
 }
 
-main(process.argv.slice(2));
+try {
+  main(process.argv.slice(2));
+} catch (error) {
+  // One actionable line and a non-zero exit: an uncaught throw would print a stack trace for a
+  // config the operator can read.
+  console.error(error instanceof Error ? error.message : "The colonist config could not be read.");
+  process.exitCode = 1;
+}

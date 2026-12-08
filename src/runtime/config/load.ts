@@ -28,15 +28,25 @@ function coerceScalar(value: string): string | number {
   return value;
 }
 
+/**
+ * Field paths whose value came from the environment. A printer must mask these rather than show a
+ * secret the config interpolated.
+ */
+export interface InterpolationRecord {
+  readonly substituted: Set<string>;
+}
+
 function interpolateValue(
   value: unknown,
   file: string,
   path: string,
   env: NodeJS.ProcessEnv,
+  record: InterpolationRecord,
 ): unknown {
   if (typeof value === "string") {
     const matches = [...value.matchAll(interpolation)];
     if (matches.length === 0) return value;
+    record.substituted.add(path);
     // A value that is exactly one ${VAR} is a scalar substitution and may be coerced.
     const whole = value.match(/^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/u)?.[1];
     if (whole !== undefined) {
@@ -55,13 +65,15 @@ function interpolateValue(
     });
   }
   if (Array.isArray(value)) {
-    return value.map((item, index) => interpolateValue(item, file, joinPath(path, index), env));
+    return value.map((item, index) =>
+      interpolateValue(item, file, joinPath(path, index), env, record),
+    );
   }
   if (value !== null && typeof value === "object") {
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
-        interpolateValue(item, file, joinPath(path, key), env),
+        interpolateValue(item, file, joinPath(path, key), env, record),
       ]),
     );
   }
@@ -91,11 +103,20 @@ function readSource(file: string): string {
   }
 }
 
-export function parseConfig(
+export interface ParseResult {
+  readonly config: ColonistConfig;
+  readonly interpolated: InterpolationRecord;
+}
+
+/**
+ * Parse a config and report which field values came from the environment, so a printer can mask
+ * them instead of printing a secret.
+ */
+export function parseConfigDetail(
   file: string,
   source: string,
   env: NodeJS.ProcessEnv = process.env,
-): ColonistConfig {
+): ParseResult {
   const document = parseDocument(source, { prettyErrors: true });
   for (const error of document.errors) {
     const line = error.linePos?.[0]?.line;
@@ -111,12 +132,23 @@ export function parseConfig(
     );
   }
 
-  const interpolated = interpolateValue(parsed, file, "", env);
-  const result = colonistSchema.safeParse(interpolated);
+  const record: InterpolationRecord = { substituted: new Set() };
+  const interpolated = interpolateValue(parsed, file, "", env, record);
+  // The override lands before validation, so `config check`, `config explain`, and boot all see the
+  // same value and reject the same bad origin.
+  const result = colonistSchema.safeParse(applyBaseUrl(interpolated, env));
   if (!result.success) {
     throw parseError(file, "", describeConfigIssues(result.error.issues));
   }
-  return applyBaseUrl(result.data, env);
+  return { config: result.data, interpolated: record };
+}
+
+export function parseConfig(
+  file: string,
+  source: string,
+  env: NodeJS.ProcessEnv = process.env,
+): ColonistConfig {
+  return parseConfigDetail(file, source, env).config;
 }
 
 /**
@@ -124,9 +156,13 @@ export function parseConfig(
  * remapped port without editing the mounted config. Appending a `server.baseUrl` line to the file
  * would only parse while `server:` was the last top-level key.
  */
-function applyBaseUrl(config: ColonistConfig, env: NodeJS.ProcessEnv): ColonistConfig {
+function applyBaseUrl(value: unknown, env: NodeJS.ProcessEnv): unknown {
   const origin = env.COLONIST_BASE_URL?.trim();
-  return origin ? { ...config, server: { ...config.server, baseUrl: origin } } : config;
+  if (!origin || value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  const server = record.server;
+  if (server === null || typeof server !== "object" || Array.isArray(server)) return value;
+  return { ...record, server: { ...(server as Record<string, unknown>), baseUrl: origin } };
 }
 
 export function resolveConfigPath(argv: string[], env: NodeJS.ProcessEnv): string | undefined {
@@ -146,6 +182,10 @@ export function resolveConfigPath(argv: string[], env: NodeJS.ProcessEnv): strin
 
 export function loadConfig(file: string, env: NodeJS.ProcessEnv = process.env): ColonistConfig {
   return parseConfig(file, readSource(file), env);
+}
+
+export function loadConfigDetail(file: string, env: NodeJS.ProcessEnv = process.env): ParseResult {
+  return parseConfigDetail(file, readSource(file), env);
 }
 
 export function configPath(argv: string[], env: NodeJS.ProcessEnv): string {

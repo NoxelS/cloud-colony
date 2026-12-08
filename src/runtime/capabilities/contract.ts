@@ -56,6 +56,15 @@ export interface CapabilityEntry {
 const emptyBlock = z.object({}).strict();
 
 /**
+ * `peers` reaches other colonists through LiteLLM. The allow list is required and non-empty, so a
+ * config that enables it with nothing to call fails at parse time with a readable message instead
+ * of booting and discovering the gap in #9.
+ */
+const peersBlock = z
+  .object({ allow: z.array(z.string().min(1)).min(1, { error: "must name at least one peer." }) })
+  .strict();
+
+/**
  * The four ids this image knows. `memory`, `tools`, and `mcp` are declared so the config
  * vocabulary is complete and an operator gets the declared reason instead of a parse error, but
  * they ship without a factory: enabling one fails closed rather than silently no-opping.
@@ -73,9 +82,6 @@ const entries: Record<CapabilityId, CapabilityEntry> = {
       id: "tools",
       description: "Tool calling. Arrives in a later milestone.",
       configSchema: emptyBlock,
-      // Declared ahead of the implementation so boot validation, not a runtime surprise, reports
-      // the missing credential.
-      secrets: ["TOOLS_API_KEY"],
     },
   },
   mcp: {
@@ -89,7 +95,7 @@ const entries: Record<CapabilityId, CapabilityEntry> = {
     manifest: {
       id: "peers",
       description: "Reach other colonists through LiteLLM. Arrives in #9.",
-      configSchema: emptyBlock,
+      configSchema: peersBlock,
     },
   },
 };

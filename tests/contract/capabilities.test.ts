@@ -1,16 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { compose } from "../../src/runtime/capabilities/compose.js";
+import { assertSecretsSet, compose } from "../../src/runtime/capabilities/compose.js";
+import { capabilityIds, describeCapabilityIds } from "../../src/runtime/capabilities/contract.js";
 import {
-  capabilityIds,
-  capabilityManifest,
-  describeCapabilityIds,
-} from "../../src/runtime/capabilities/contract.js";
-import { type ColonistConfig, parseConfig } from "../../src/runtime/config/load.js";
+  type ColonistConfig,
+  parseConfig,
+  parseConfigDetail,
+} from "../../src/runtime/config/load.js";
 
 // The test file sits in tests/contract/, so the repository root is three levels up.
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -47,11 +47,15 @@ function parse(source: string): ColonistConfig {
   return parseConfig(write("colonist.yaml", source), source);
 }
 
-function runCli(args: string[]): { status: number | null; stdout: string; stderr: string } {
+function runCli(
+  args: string[],
+  environment: NodeJS.ProcessEnv = {},
+): { status: number | null; stdout: string; stderr: string } {
   const result = spawnSync(process.execPath, [tsx, join(root, "src/cli/colonist.ts"), ...args], {
     cwd: root,
     encoding: "utf8",
-    env: { ...process.env, NODE_NO_WARNINGS: "1" },
+    // An exported override would change the advertised origin these cases assert.
+    env: { ...process.env, NODE_NO_WARNINGS: "1", COLONIST_BASE_URL: undefined, ...environment },
     timeout: 30_000,
   });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -69,31 +73,33 @@ it("composes nothing when no capability is enabled", () => {
 });
 
 it("fails closed for every id this image declares without a factory", () => {
+  // `peers` needs a peer named before its block is valid; the others take an empty block.
   for (const id of capabilityIds) {
-    const config = parse(`${base}capabilities:\n  ${id}: {}\n`);
-    // Satisfy each declared secret so the loop proves the fail-closed check, not the secret one.
-    const env = Object.fromEntries(
-      (capabilityManifest(id).secrets ?? []).map((name) => [name, "set"]),
-    );
-    expect(() => compose(config.capabilities, { env, config })).toThrow(
+    const block = id === "peers" ? "    allow: [some-peer]\n" : "    {}\n";
+    const config = parse(`${base}capabilities:\n  ${id}:\n${block}`);
+    expect(() => compose(config.capabilities, { env: {}, config })).toThrow(
       new RegExp(`capability '${id}' is not implemented in this image\\.`),
     );
   }
 });
 
-it("names the missing secret of an enabled capability", () => {
-  // `tools` declares TOOLS_API_KEY, so boot validation reports the credential before the runtime
-  // could fail on the first tool call.
-  const config = parse(`${base}capabilities:\n  tools: {}\n`);
-  expect(() => compose(config.capabilities, { env: {}, config })).toThrow(
-    /capability 'tools' requires 'TOOLS_API_KEY'\./u,
-  );
-});
-
-it("reports the unimplemented capability once its secret is set", () => {
+it("reports the unimplemented capability before any secret it might declare", () => {
+  // Exporting a key cannot make an unimplemented capability work, so that is the message.
   const config = parse(`${base}capabilities:\n  tools: {}\n`);
   expect(() => compose(config.capabilities, { env: { TOOLS_API_KEY: "set" }, config })).toThrow(
     /capability 'tools' is not implemented in this image\./u,
+  );
+});
+
+it("names a declared secret that is not set", () => {
+  // Driven with a test-only declaration: no shipped capability declares a secret it cannot use.
+  const declared = { secrets: ["COLONY_TEST_SECRET"] } as const;
+  expect(() => assertSecretsSet("tools", declared, {})).toThrow(
+    /capability 'tools' requires 'COLONY_TEST_SECRET'\. Set them in the process environment/u,
+  );
+  expect(() => assertSecretsSet("tools", declared, { COLONY_TEST_SECRET: "set" })).not.toThrow();
+  expect(() => assertSecretsSet("tools", declared, { COLONY_TEST_SECRET: "  " })).toThrow(
+    /'COLONY_TEST_SECRET'/u,
   );
 });
 
@@ -111,12 +117,59 @@ it("validates a capability block against its own schema", () => {
   expect(() => parse(source)).toThrow(/capabilities\.mcp: Unrecognized key: "endpoint"/u);
 });
 
+it("requires peers to name a peer before the config is valid", () => {
+  expect(() => parse(`${base}capabilities:\n  peers: {}\n`)).toThrow(
+    /capabilities\.peers\.allow: is required/u,
+  );
+  expect(() => parse(`${base}capabilities:\n  peers:\n    allow: []\n`)).toThrow(
+    /capabilities\.peers\.allow: must name at least one peer\./u,
+  );
+  const named = parse(`${base}capabilities:\n  peers:\n    allow: [researcher]\n`);
+  expect(named.capabilities?.peers).toEqual({ allow: ["researcher"] });
+});
+
+it("rejects an invalid COLONIST_BASE_URL wherever the config is read", () => {
+  const file = write("colonist.yaml", base);
+  const source = readFileSync(file, "utf8");
+  for (const read of [
+    () => parseConfig(file, source, { COLONIST_BASE_URL: "not-an-origin" }),
+    () => parseConfigDetail(file, source, { COLONIST_BASE_URL: "not-an-origin" }).config,
+  ]) {
+    expect(read).toThrow(/server\.baseUrl: must be an HTTP or HTTPS origin/u);
+  }
+});
+
 it("explains the reference config without capabilities or egress", () => {
   const result = runCli(["config", "explain", join(root, "configs/colonist.yaml")]);
   expect(result.status).toBe(0);
   expect(result.stdout).toContain("Capabilities: none (text generation only).");
   expect(result.stdout).toContain("Required secrets: none.");
   expect(result.stdout).toContain("Required egress: none beyond LiteLLM.");
+});
+
+it("never prints a value the config took from the environment", () => {
+  const secret = "sk-do-not-print-me";
+  // Built from parts so this file does not carry a literal `${VAR}` the linter reads as a template.
+  const reference = ["name: ", "${", "COLONY_TEST_SECRET", "}"].join("");
+  const source = base.replace("name: Qwen 3.8 27B", reference);
+  const result = runCli(["config", "explain", write("secret.yaml", source)], {
+    COLONY_TEST_SECRET: secret,
+  });
+  expect(result.status).toBe(0);
+  expect(result.stdout).not.toContain(secret);
+  expect(result.stdout).toContain('"name": "***"');
+  // The description and the port are not interpolated, so they stay legible.
+  expect(result.stdout).toContain("A contract-test colonist.");
+  expect(result.stdout).toContain('"port": 8080');
+});
+
+it("reports one actionable line and exits non-zero on an invalid config", () => {
+  const source = base.replace("kind: Colonist", "kind: NotAColonist");
+  const result = runCli(["config", "explain", write("invalid.yaml", source)]);
+  expect(result.status).not.toBe(0);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("kind:");
+  expect(result.stderr.trim().split("\n")).toHaveLength(1);
 });
 
 it("fails closed when explain meets an unimplemented capability", () => {

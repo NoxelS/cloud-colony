@@ -59,6 +59,8 @@ it.each([
           COLONIST_CONFIG: configPath,
           LITELLM_BASE_URL: baseUrl,
           LITELLM_API_KEY: apiKey,
+          // An exported override would change the advertised origin these cases assert.
+          COLONIST_BASE_URL: undefined,
         },
         timeout: 5_000,
       });

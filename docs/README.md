@@ -16,7 +16,7 @@ pnpm dev
 
 `pnpm dev` loads the optional `.env` from the repository root. Existing environment variables take precedence. `pnpm start` reads injected environment variables; it does not load `.env`. Set `LITELLM_BASE_URL` to the OpenAI-compatible API base URL (for example `https://litellm.example.com/v1`) and `LITELLM_API_KEY` to a LiteLLM key. The model ID is hardcoded to `qwen3.8-27b`; there is no model environment variable. A greeting allows up to 128 output tokens and a 30-second request timeout, with retries disabled.
 
-The colonist reads its config from `COLONIST_CONFIG` or `--config <path>`. `COLONIST_BASE_URL` overrides the origin the agent card advertises when the config does not set `server.baseUrl`. Validate a config with `pnpm colonist config check <path>`, print the resolved config with its enabled capabilities, required secret names, and required egress with `pnpm colonist config explain <path>`, and print the JSON schema with `pnpm colonist schema`.
+The colonist reads its config from `COLONIST_CONFIG` or `--config <path>`. Precedence is one way: `COLONIST_BASE_URL` always replaces `server.baseUrl` when it is set, so the environment wins over the YAML file. Validate a config with `pnpm colonist config check <path>`, print the resolved config with its enabled capabilities, required secret names, and required egress with `pnpm colonist config explain <path>`, and print the JSON schema with `pnpm colonist schema`. Any value the config took from the environment prints as `***`, so a key interpolated into the file never reaches a terminal.
 
 To run the production build:
 

@@ -89,6 +89,9 @@ const env = {
   LITELLM_BASE_URL: baseUrl,
   LITELLM_API_KEY: apiKey,
   LITELLM_MODEL: "must-not-override-the-hardcoded-model",
+  // The advertised origin is asserted from the config this fixture writes, so an inherited
+  // override must not leak in. COLONIST_CONFIG is load-bearing: the container mounts one.
+  COLONIST_BASE_URL: undefined,
   ...(mode === "trace" && {
     LENS_OTLP_ENDPOINT: `${baseUrl}/traces`,
     LITELLM_TRACING_KEY: "smoke-test-tracing-key",
