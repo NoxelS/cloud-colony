@@ -32,7 +32,9 @@ Deployment. Find it in the `Publish colonist image` workflow summary on `main`
 ### 2. ConfigMap content
 
 The ConfigMap carries the colonist config. Regenerate it from `configs/colonist.yaml` (or the
-colonist's own config) and keep `server.baseUrl` pointed at the Service origin:
+colonist's own config) and keep `server.baseUrl` pointed at the Service origin. The rendered
+Service name is `colonist-colonist` (the `colonist-` name prefix applied to the base name
+`colonist`), so the advertised origin uses that hostname:
 
 Before:
 
@@ -95,7 +97,7 @@ metadata:
   namespace: cloud-colony
 stringData:
   LITELLM_API_KEY: <model-scoped key>
-  LENS_OTLP_ENDPOINT: https://lens.example.test/v1/traces
+  LENS_OTLP_ENDPOINT: <the Lens OTLP endpoint, for example https://lens.example.test/v1/traces>
   LITELLM_TRACING_KEY: <tracing key>
 ```
 
@@ -141,8 +143,10 @@ agents:
 
 `networkpolicy.yaml` is a CiliumNetworkPolicy. It allows ingress on 8080 from LiteLLM pods and
 `host`, and egress only to LiteLLM (4000), Lens OTLP (4318, when tracing is configured), and
-cluster DNS. There is no general internet egress. Adjust the LiteLLM namespace label selector in
-the policy if sisyphus runs LiteLLM under a different namespace or label.
+cluster DNS. There is no general internet egress. Two selectors are placeholders sisyphus must
+confirm for its cluster: the LiteLLM namespace label (`io.kubernetes.pod.namespace: litellm`) and
+the Lens OTLP hostname (`lens.example.test`, a `toFQDNs` rule). Adjust both if sisyphus runs
+LiteLLM under a different namespace or label or points tracing at a different host.
 
 ## Validating
 
