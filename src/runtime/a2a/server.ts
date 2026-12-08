@@ -13,11 +13,18 @@ export interface A2aServerOptions {
   readonly baseUrl?: string;
 }
 
+export interface A2aServerHandle {
+  /** The bound port, for callers that passed 0 and need to reach the listener. */
+  readonly port: number;
+  /** Stop the listener and wait for it to close, resolving on the server's close event. */
+  readonly close: () => Promise<void>;
+}
+
 export async function startA2aServer(
-  metadata: CardMetadata,
+  createCard: () => CardMetadata,
   createRequestHandler: (card: AgentCard) => A2ARequestHandler,
   options: A2aServerOptions,
-): Promise<void> {
+): Promise<A2aServerHandle> {
   let baseUrl: URL | undefined;
   if (options.baseUrl) {
     baseUrl = URL.parse(options.baseUrl) ?? undefined;
@@ -33,6 +40,11 @@ export async function startA2aServer(
       throw new Error("server.baseUrl must be an HTTP or HTTPS origin.");
     }
   }
+
+  // Build the card before listening: a throwing factory must reject startup without leaving a
+  // bound socket behind. The composition already happened, so nothing here can fail after the
+  // listener is up.
+  const metadata = createCard();
 
   const app = express();
   app.disable("x-powered-by");
@@ -73,4 +85,12 @@ export async function startA2aServer(
   });
 
   console.log(`A2A listening on port ${address.port}`);
+  return {
+    port: address.port,
+    close: () => {
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      server.close((error) => (error ? reject(error) : resolve()));
+      return promise;
+    },
+  };
 }

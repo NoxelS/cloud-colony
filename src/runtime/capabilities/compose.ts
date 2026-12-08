@@ -2,6 +2,7 @@ import {
   type Capability,
   type CapabilityContributions,
   type CapabilityEgress,
+  type CapabilityEntry,
   type CapabilityId,
   type CapabilityManifest,
   capabilityEntry,
@@ -35,10 +36,16 @@ export interface ComposeContext {
  * make it work; then a declared secret that is not set is reported by name. The caller never
  * receives a partially enabled colonist, so it never serves a card advertising power the process
  * does not have.
+ *
+ * `testEntries` is a test-only seam: a contract test registers a capability of its own so the
+ * card builder runs against a real composition instead of a hand-built `Composition` that would
+ * drift from this path. Production never passes it, and a registered id is invisible to the
+ * config schema, so no config can enable it.
  */
 export function compose(
   capabilities: ColonistCapabilities | undefined,
   ctx: ComposeContext,
+  testEntries?: ReadonlyMap<CapabilityId, CapabilityEntry>,
 ): Composition {
   const enabled: ComposedCapability[] = [];
   const cardContributions: CapabilityContributions[] = [];
@@ -59,7 +66,23 @@ export function compose(
       id,
       capability: factory({ env: ctx.env, config: { colonist: ctx.config, capability: config } }),
     });
-    if (manifest.contributes) cardContributions.push(manifest.contributes);
+    if (manifest.contributes) cardContributions.push({ ...manifest.contributes, id });
+    requiredSecrets.push(...(manifest.secrets ?? []));
+    requiredEgress.push(...(manifest.egress ?? []));
+  }
+
+  // Test-only capabilities compose after the shipped ones, in insertion order. The id type is
+  // the test's responsibility; it declares a CapabilityId it owns (see the card contract test).
+  for (const [id, { manifest, factory }] of testEntries ?? []) {
+    if (!factory) throw new Error(`capability '${id}' is not implemented in this image.`);
+
+    assertSecretsSet(id, manifest, ctx.env);
+
+    enabled.push({
+      id,
+      capability: factory({ env: ctx.env, config: { colonist: ctx.config, capability: {} } }),
+    });
+    if (manifest.contributes) cardContributions.push({ ...manifest.contributes, id });
     requiredSecrets.push(...(manifest.secrets ?? []));
     requiredEgress.push(...(manifest.egress ?? []));
   }

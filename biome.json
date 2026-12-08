@@ -6,7 +6,12 @@
     "useIgnoreFile": true
   },
   "files": {
-    "ignoreUnknown": true
+    "ignoreUnknown": true,
+    "includes": [
+      "**",
+      "!tests/contract/card.golden.json",
+      "!tests/contract/card.contributed.golden.json"
+    ]
   },
   "formatter": {
     "enabled": true,
