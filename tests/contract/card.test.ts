@@ -41,14 +41,14 @@ const testSkill = {
 };
 
 function testCapabilityEntry(
-  contributes: Omit<NonNullable<CapabilityEntry["manifest"]["contributes"]>, "id">,
+  contributes: NonNullable<CapabilityEntry["manifest"]["contributes"]>,
 ): CapabilityEntry {
   return {
     manifest: {
       id: testCapabilityId,
       description: "Test-only capability contributing to the card.",
       configSchema: z.object({}).strict(),
-      contributes: { ...contributes, id: testCapabilityId },
+      contributes,
     },
     factory: () => ({ id: testCapabilityId }),
   };

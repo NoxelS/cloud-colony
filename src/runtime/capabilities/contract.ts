@@ -29,7 +29,7 @@ export interface CapabilityManifest<TConfig = unknown> {
   readonly configSchema: z.ZodType<TConfig>;
   readonly secrets?: readonly string[];
   readonly egress?: readonly CapabilityEgress[];
-  readonly contributes?: CapabilityContributions;
+  readonly contributes?: Omit<CapabilityContributions, "id">;
 }
 
 /** What a factory is handed. The listener is not open yet, so nothing may serve traffic. */
