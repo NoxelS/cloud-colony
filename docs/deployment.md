@@ -9,12 +9,12 @@ every snippet, and the Flux wiring. This page is the shape and the contract behi
 [`deploy/kustomize/colonist/`](../deploy/kustomize/colonist/) renders four resources into the
 `cloud-colony` namespace, with the `colonist-` name prefix applied:
 
-| Resource              | Rendered name            | Shape                                                                                     |
-| --------------------- | ------------------------ | ----------------------------------------------------------------------------------------- |
-| `Deployment`          | `colonist-colonist`      | One replica, image pinned by digest, two HTTP probes, 40-second grace period.             |
-| `Service`             | `colonist-colonist`      | `ClusterIP` on 8080, selector carries the instance label, never exposed.                  |
-| `ConfigMap`           | `colonist-config-<hash>` | Generated from `colonist.yaml`; the hash makes a config change roll the pods.             |
-| `CiliumNetworkPolicy` | `colonist`               | Ingress only from LiteLLM and host probes; egress only to LiteLLM, Lens, and cluster DNS. |
+| Resource              | Rendered name                     | Shape                                                                                     |
+| --------------------- | --------------------------------- | ----------------------------------------------------------------------------------------- |
+| `Deployment`          | `colonist-colonist`               | One replica, image pinned by digest, two HTTP probes, 40-second grace period.             |
+| `Service`             | `colonist-colonist`               | `ClusterIP` on 8080, selector carries the instance label, never exposed.                  |
+| `ConfigMap`           | `colonist-colonist-config-<hash>` | Generated from `colonist.yaml`; the hash makes a config change roll the pods.             |
+| `CiliumNetworkPolicy` | `colonist-colonist`               | Ingress only from LiteLLM and host probes; egress only to LiteLLM, Lens, and cluster DNS. |
 
 The Deployment:
 - runs as `1000:1000` with `runAsNonRoot`, `seccompProfile: RuntimeDefault`, a read-only root
@@ -149,8 +149,8 @@ reviewed change and not an accident.
 ## Worked example: `colonist-researcher`
 
 The base ships one instance, labelled `app.kubernetes.io/instance: colonist`. A second colonist in
-the same namespace needs a distinct instance label, a distinct resource prefix, a config, a secret,
-and a LiteLLM entry.
+the same namespace needs a distinct instance label, its own config, its own Secret, and a LiteLLM
+entry.
 
 ```yaml
 # researcher/kustomization.yaml
@@ -161,7 +161,18 @@ labels:
   - pairs:
       app.kubernetes.io/instance: researcher
     includeSelectors: true
+configMapGenerator:
+  - name: colonist-config
+    behavior: replace
+    files:
+      - colonist.yaml
 patches:
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/envFrom/0/secretRef/name
+        value: researcher-secrets
   - target:
       kind: CiliumNetworkPolicy
     patch: |-
@@ -170,20 +181,42 @@ patches:
         value: researcher
 ```
 
-The `patches` entry is required: the label transformer rewrites Deployment, pod, and Service
-selectors but not the Cilium `endpointSelector`, and a second instance outside its policy is
-unprotected. The escaped `~1` is JSON Pointer for the `/` in the label key.
+The overlay needs its own `researcher/colonist.yaml`:
 
-Then:
-- the mounted config sets `metadata.id: researcher`, its own `metadata.description`, and
-  `server.baseUrl: http://researcher-colonist.cloud-colony.svc.cluster.local:8080/` — the
-  `researcher-` prefix applies to the base Service name `colonist`;
-- the Secret is `researcher-secrets` (or the same name under a different namespace), referenced from
-  that Deployment;
+```yaml
+apiVersion: cloud-colony/v1
+kind: Colonist
+metadata:
+  id: researcher
+  description: Delegates to an allowlisted peer.
+model:
+  provider: litellm
+  id: qwen4-35b-a3b
+server:
+  port: 8080
+  baseUrl: http://researcher-colonist-colonist.cloud-colony.svc.cluster.local:8080/
+```
+
+Why each part is needed:
+- `configMapGenerator ... behavior: replace` replaces the base ConfigMap data with the overlay's
+  `colonist.yaml`. Without it the second colonist would still mount the base config.
+- The Deployment patch points `envFrom` at `researcher-secrets`; without it the second colonist
+  reads the base Secret.
+- The Cilium patch is required because the label transformer rewrites Deployment, pod, and Service
+  selectors but not the `endpointSelector`; a second instance outside its policy is unprotected.
+  The escaped `~1` is JSON Pointer for the `/` in the label key.
+
+Prefixes accumulate: the base prefix `colonist-` applies to the base names, then the overlay prefix
+`researcher-` applies on top. The rendered Service, Deployment, and policy are therefore
+`researcher-colonist-colonist`, the ConfigMap is
+`researcher-colonist-colonist-config-<hash>`, and the advertisable origin is
+`http://researcher-colonist-colonist.cloud-colony.svc.cluster.local:8080/`.
+
+Also:
 - the reciprocal LiteLLM and Lens policies select `app.kubernetes.io/instance: researcher`;
-- LiteLLM registers `agent_name: researcher` (plus its own `agent_card_params` generated from the
-  served card) and the colonist's `capabilities.peers.allow` names peers by their registered agent
-  names.
+- LiteLLM registers `agent_name: researcher` with its own `agent_card_params` generated from that
+  colonist's served card;
+- the colonist's `capabilities.peers.allow` names peers by their registered agent names.
 
 Nothing about the image changes between the two colonists. If a peer may delegate back, both sides
 list each other and both LiteLLM entries exist.
