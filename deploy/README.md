@@ -97,8 +97,8 @@ proxy reads the configured `agent_card_params` entry and serves those fields ver
 URL-only entry registers but serves a card that is just that URL. The `proxy_config.agents` entry
 must therefore carry the card fields, generated from the served card at deploy time (fetch
 `/.well-known/agent-card.json` and write its fields into `agent_card_params`), and regenerated
-whenever the colonist card changes. See the Sisyphus rollout section of `docs/README.md` for the
-full rationale and the golden card (`tests/contract/card.golden.json`) for the reference values.
+whenever the colonist card changes. See [`docs/deployment.md`](../docs/deployment.md) for the full
+rationale and the golden card (`tests/contract/card.golden.json`) for the reference values.
 
 What the proxy rewrites versus passes through (`a2a_endpoints.py:get_agent_card`,
 `agent_card.py:point_agent_card_at_proxy`, `version_convert.py:normalize_agent_card`):
@@ -152,13 +152,13 @@ agents:
 
 The colonist policy in this directory only governs the colonist's own endpoints. Cilium policies
 are additive and the LiteLLM and Lens policies in the consumer's cluster repo allow traffic only
-from the previous agent (`hello-world`), so a new `colonist-*` pod cannot exchange requests or
+from the previous per-agent workload, so a new `colonist-*` pod cannot exchange requests or
 export traces until the consumer adds matching rules. The exact edits, by selector and port:
 
 ### `infrastructure/litellm/network-policy.yaml`
 
 Add a colonist ingress rule so LiteLLM can reach the A2A endpoint, and a colonist egress rule so
-the colonist can reach LiteLLM. Both mirror the existing `hello-world` rules, selecting the
+the colonist can reach LiteLLM. Both mirror the existing per-agent rules, selecting the
 colonist pods by `app.kubernetes.io/name: colonist` and `app.kubernetes.io/instance: colonist` in
 the `cloud-colony` namespace:
 
@@ -188,7 +188,7 @@ the `cloud-colony` namespace:
 ### `infrastructure/lens/network-policy.yaml`
 
 Add a colonist ingress rule so the colonist can export traces to Lens on 4318, mirroring the
-existing `hello-world` rule:
+existing per-agent rule:
 
 ```yaml
 # ingress: allow the colonist to reach Lens on 4318
