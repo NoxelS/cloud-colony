@@ -1,0 +1,54 @@
+# Cilium policy for the colonist. The policy is the network boundary the private A2A listener
+# relies on: ingress only from LiteLLM and host probes, egress only to LiteLLM, Lens OTLP when
+# tracing is configured, and cluster DNS. No general internet egress.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: colonist
+  labels:
+    app.kubernetes.io/name: colonist
+    app.kubernetes.io/part-of: cloud-colony
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: colonist
+  ingress:
+    # LiteLLM reaches the A2A endpoint. LiteLLM runs in the litellm namespace; match its pods.
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: litellm
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+    # Host probes (kubelet, node-level tooling) for /healthz and /readyz.
+    - fromEntities:
+        - host
+  egress:
+    # LiteLLM model traffic on 4000.
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: litellm
+      toPorts:
+        - ports:
+            - port: "4000"
+              protocol: TCP
+    # Lens OTLP export, only when LENS_OTLP_ENDPOINT and LITELLM_TRACING_KEY are configured.
+    # Port 4318 is the OTLP/HTTP endpoint the runtime posts traces to.
+    - toFQDNs:
+        - matchName: lens.example.test
+      toPorts:
+        - ports:
+            - port: "4318"
+              protocol: TCP
+    # Cluster DNS. The kube-system DNS pods serve the cluster domain.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP

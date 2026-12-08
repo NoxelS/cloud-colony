@@ -34,8 +34,9 @@ node --env-file=.env dist/agents/colonist/index.js
 | `pnpm format`          | Apply formatting and safe fixes                                      |
 | `pnpm typecheck`       | Check application, test, and configuration types                     |
 | `pnpm test`            | Build and smoke-test the compiled entrypoint                         |
-| `pnpm check`           | Run linting, type checking, and tests                                |
+| `pnpm check`           | Run linting, type checking, tests, and the deploy manifest check     |
 | `pnpm check:infra`     | Validate workflows and the colonist Dockerfile with pinned linters   |
+| `pnpm check:deploy`    | Validate the deploy/kustomize manifests and their rendered output    |
 | `pnpm check:container` | Build and smoke-test the local container                             |
 
 The smoke tests launch the compiled application, discover its card, and invoke it over A2A against a local mock of LiteLLM. They cover concurrent greetings, invalid requests and configuration, provider rejection and recovery, `.env` loading, and shutdown. The container check runs the same fixture inside the image with external networking disabled.
@@ -131,6 +132,8 @@ agents:
           tags: []
           examples: []
 ```
+
+The reusable manifests for this shape live in [`deploy/kustomize/colonist/`](../deploy/kustomize/colonist) and are documented in [`deploy/README.md`](../deploy/README.md), including the reciprocal LiteLLM and Lens network-policy edits a consumer must make and the Flux wiring needed to point at this base.
 
 The served card for the reference config is the committed golden file, `tests/contract/card.golden.json`: name and description from `metadata`, version from the runtime package version unless the config overrides it, `text/plain` input and output modes, and the base text-generation skill plus the skills and capability flags every enabled capability contributes. The card JSON is byte-stable across runs, so #12 can document it and CI can diff it.
 

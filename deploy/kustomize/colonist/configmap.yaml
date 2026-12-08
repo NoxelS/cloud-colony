@@ -1,0 +1,22 @@
+# The mounted colonist config. sisyphus regenerates this from configs/colonist.yaml; the image
+# never bakes a config. server.baseUrl must be the Service origin the card advertises.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: colonist-config
+  labels:
+    app.kubernetes.io/name: colonist
+    app.kubernetes.io/part-of: cloud-colony
+data:
+  colonist.yaml: |
+    apiVersion: cloud-colony/v1
+    kind: Colonist
+    metadata:
+      id: colonist
+      description: Returns a model-generated greeting.
+    model:
+      provider: litellm
+      name: Qwen 3.8 27B
+    server:
+      port: 8080
+      baseUrl: http://colonist-colonist.cloud-colony.svc.cluster.local:8080/

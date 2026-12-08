@@ -1,0 +1,11 @@
+# The directory sisyphus deploys. Flux consumes this path; the namespace and name prefix keep
+# the colonist resources isolated from anything else in the cluster repo.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: cloud-colony
+namePrefix: colonist-
+resources:
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml

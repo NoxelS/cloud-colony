@@ -1,0 +1,18 @@
+# Private ClusterIP Service. Keep it unexposed: the A2A listener relies on the network
+# boundary, and clients authenticate at LiteLLM, not here.
+apiVersion: v1
+kind: Service
+metadata:
+  name: colonist
+  labels:
+    app.kubernetes.io/name: colonist
+    app.kubernetes.io/part-of: cloud-colony
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: colonist
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

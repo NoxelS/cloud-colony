@@ -22,8 +22,9 @@
     "format": "biome check --write .",
     "typecheck": "tsc --project tsconfig.json --noEmit",
     "test": "pnpm build && vitest run",
-    "check": "pnpm lint && pnpm typecheck && pnpm test",
+    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm check:deploy",
     "check:infra": "node scripts/lint-infra.mjs",
+    "check:deploy": "node scripts/deploy-check.mjs",
     "check:container": "node scripts/container-check.mjs",
     "colonist": "tsx src/cli/colonist.ts"
   },
