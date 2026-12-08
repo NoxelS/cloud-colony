@@ -6,9 +6,9 @@ import {
 } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 
-// The model ID and token budget stay hardcoded in the runtime for this milestone; the config
-// names the model and owns the provider, and the card takes its text from the config.
-const MODEL_ID = "qwen3.8-27b";
+// The token budget, context window, and request timeout stay hardcoded in the runtime for this
+// milestone; the config names the model and owns the provider, and the card takes its text from
+// the config.
 const MAX_TOKENS = 128;
 const CONTEXT_WINDOW = 32_768;
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -18,9 +18,14 @@ export interface LiteLlmModel {
   readonly models: MutableModels;
 }
 
-export function createLiteLlmModel(baseUrl: string, apiKey: string, name: string): LiteLlmModel {
+export function createLiteLlmModel(
+  baseUrl: string,
+  apiKey: string,
+  id: string,
+  name: string,
+): LiteLlmModel {
   const model = {
-    id: MODEL_ID,
+    id,
     name,
     api: "openai-completions",
     provider: "litellm",

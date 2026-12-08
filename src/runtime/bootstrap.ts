@@ -66,7 +66,12 @@ export async function bootstrap(argv: string[]): Promise<void> {
       ? new LensOtlpTelemetry(endpoint, tracingKey, `cloud-colony-${config.metadata.id}`)
       : undefined;
 
-  const { model, models } = createLiteLlmModel(baseUrl, apiKey, config.model.name);
+  const { model, models } = createLiteLlmModel(
+    baseUrl,
+    apiKey,
+    config.model.id,
+    config.model.name ?? config.model.id,
+  );
   const generate = createTextGenerator(models, model);
 
   // Discovery runs before the listener opens: the card must already name the peers that answered.

@@ -14,7 +14,7 @@ chmod 600 .env
 pnpm dev
 ```
 
-The server reads its config from `COLONIST_CONFIG` (default `configs/colonist.yaml`) and listens on the port in that config (8080 by default). Discover it at `GET /.well-known/agent-card.json` and send an A2A `SendMessage` to the JSON-RPC URL advertised by the card. Each request uses a fresh in-memory conversation with the LiteLLM model `qwen3.8-27b`.
+The server reads its config from `COLONIST_CONFIG` (default `configs/colonist.yaml`) and listens on the port in that config (8080 by default). Discover it at `GET /.well-known/agent-card.json` and send an A2A `SendMessage` to the JSON-RPC URL advertised by the card. Each request uses a fresh in-memory conversation with the LiteLLM model named by `model.id` in the config.
 
 Other colonists are reached only through LiteLLM: `capabilities.peers` in the config names the peers this colonist may call, and a `SendMessage` carrying `metadata.delegate` is forwarded to that peer through the gateway.
 

@@ -22,7 +22,8 @@ metadata:
   description: A contract-test colonist.
 model:
   provider: litellm
-  name: Qwen 3.8 27B
+  id: qwen4-35b-a3b
+  name: Qwen 4 35B A3B
 server:
   port: 8080
 `;
@@ -191,7 +192,7 @@ it("never prints a value the config took from the environment", () => {
   const secret = "sk-do-not-print-me";
   // Built from parts so this file does not carry a literal `${VAR}` the linter reads as a template.
   const reference = ["name: ", "${", "COLONY_TEST_SECRET", "}"].join("");
-  const source = base.replace("name: Qwen 3.8 27B", reference);
+  const source = base.replace("name: Qwen 4 35B A3B", reference);
   const result = runCli(["config", "explain", write("secret.yaml", source)], {
     COLONY_TEST_SECRET: secret,
   });

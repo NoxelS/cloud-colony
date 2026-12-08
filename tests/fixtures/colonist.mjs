@@ -11,6 +11,9 @@ const mode = process.argv[2] ?? "success";
 const entrypoint = resolve("dist/agents/colonist/index.js");
 const agentId = "colonist";
 const apiKey = "smoke-test-key";
+// The fixture writes this id into its config and expects it in the request body. The
+// container check mounts the reference config, whose id matches the default.
+const modelId = process.env.SMOKE_MODEL_ID ?? "qwen4-35b-a3b";
 let requests = 0;
 const traceSpans = [];
 const { promise: exported, resolve: finishExport } = Promise.withResolvers();
@@ -41,7 +44,7 @@ const server = createServer(async (request, response) => {
   let body = "";
   for await (const chunk of request) body += chunk;
   const payload = JSON.parse(body);
-  assert.equal(payload.model, "qwen3.8-27b");
+  assert.equal(payload.model, modelId);
   assert.equal(payload.stream, true);
   assert.equal(payload.max_tokens, 128);
   assert.ok(
@@ -88,7 +91,7 @@ const env = {
   ...process.env,
   LITELLM_BASE_URL: baseUrl,
   LITELLM_API_KEY: apiKey,
-  LITELLM_MODEL: "must-not-override-the-hardcoded-model",
+  LITELLM_MODEL: "must-not-override-the-configured-model",
   // The advertised origin is asserted from the config this fixture writes, so an inherited
   // override must not leak in. COLONIST_CONFIG is load-bearing: the container mounts one.
   COLONIST_BASE_URL: undefined,
@@ -106,7 +109,8 @@ metadata:
   description: Returns a model-generated greeting.
 model:
   provider: litellm
-  name: Qwen 3.8 27B
+  id: ${modelId}
+  name: Qwen 4 35B A3B
 server:
   port: ${port}
 ${advertise ? `  baseUrl: ${advertisedUrl}\n` : ""}`;
