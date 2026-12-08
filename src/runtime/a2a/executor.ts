@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type AgentCard, Role } from "@a2a-js/sdk";
+import { type AgentCard, type Message, Role } from "@a2a-js/sdk";
 import {
   ContentTypeNotSupportedError,
   ExtendedAgentCardNotConfiguredError,
@@ -10,9 +10,19 @@ import {
 } from "@a2a-js/sdk/errors";
 import type { A2ARequestHandler } from "@a2a-js/sdk/server";
 
+/**
+ * A text message and the two places a caller can attach metadata to it. `SendMessage.params.metadata`
+ * is the documented one; `message.metadata` travels with older callers.
+ */
+export interface TextRequest {
+  readonly text: string;
+  readonly message: Message;
+  readonly metadata: Record<string, unknown> | undefined;
+}
+
 export function createTextMessageHandler(
   card: AgentCard,
-  reply: (text: string) => Promise<string>,
+  reply: (request: TextRequest) => Promise<string>,
 ): A2ARequestHandler {
   async function taskNotFound(): Promise<never> {
     throw new TaskNotFoundError();
@@ -29,7 +39,7 @@ export function createTextMessageHandler(
     async getAuthenticatedExtendedAgentCard() {
       throw new ExtendedAgentCardNotConfiguredError();
     },
-    async sendMessage({ message }) {
+    async sendMessage({ message, metadata }) {
       if (!message?.messageId || message.role !== Role.ROLE_USER || !message.parts.length) {
         throw new RequestMalformedError(
           "Send a user message with an ID and at least one text part.",
@@ -48,7 +58,7 @@ export function createTextMessageHandler(
       const text = parts.join("\n").trim();
       if (!text) throw new RequestMalformedError("Send a non-empty text message.");
 
-      const answer = await reply(text);
+      const answer = await reply({ text, message, metadata });
       return {
         messageId: randomUUID(),
         contextId: message.contextId || randomUUID(),

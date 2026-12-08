@@ -16,6 +16,8 @@ pnpm dev
 
 The server reads its config from `COLONIST_CONFIG` (default `configs/colonist.yaml`) and listens on the port in that config (8080 by default). Discover it at `GET /.well-known/agent-card.json` and send an A2A `SendMessage` to the JSON-RPC URL advertised by the card. Each request uses a fresh in-memory conversation with the LiteLLM model `qwen3.8-27b`.
 
+Other colonists are reached only through LiteLLM: `capabilities.peers` in the config names the peers this colonist may call, and a `SendMessage` carrying `metadata.delegate` is forwarded to that peer through the gateway.
+
 `pnpm start` runs the compiled colonist at `dist/agents/colonist/index.js`; it reads injected environment variables and never loads `.env`. The image is `ghcr.io/noxels/cloud-colony-colonist`, built from `src/agents/colonist/Dockerfile`.
 
 Run `make colonist` to build and start the container and chat with it from your terminal. Type `/quit` or press Ctrl+C to exit. Set `LITELLM_BASE_URL` in `.env` to an endpoint reachable from Docker.

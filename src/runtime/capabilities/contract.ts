@@ -1,5 +1,6 @@
 import type { AgentCapabilities, AgentSkill } from "@a2a-js/sdk";
 import { z } from "zod";
+import { createPeersCapability, DELEGATE_EXTENSION, peersBlock } from "./peers/directory.js";
 
 export type CapabilityId = "memory" | "tools" | "mcp" | "peers";
 
@@ -43,6 +44,11 @@ export interface RuntimeContext<TConfig = unknown> {
 
 export interface Capability {
   readonly id: CapabilityId;
+  /**
+   * Egress the enabled capability needs, resolved from its config. The manifest cannot carry it:
+   * a gateway override is only known once the block is parsed.
+   */
+  readonly egress?: readonly CapabilityEgress[];
 }
 
 export type CapabilityFactory<TConfig = unknown> = (ctx: RuntimeContext<TConfig>) => Capability;
@@ -55,15 +61,6 @@ export interface CapabilityEntry {
 
 /** Until a capability declares options, its block must be empty rather than silently ignored. */
 const emptyBlock = z.object({}).strict();
-
-/**
- * `peers` reaches other colonists through LiteLLM. The allow list is required and non-empty, so a
- * config that enables it with nothing to call fails at parse time with a readable message instead
- * of booting and discovering the gap in #9.
- */
-const peersBlock = z
-  .object({ allow: z.array(z.string().min(1)).min(1, { error: "must name at least one peer." }) })
-  .strict();
 
 /**
  * The four ids this image knows. `memory`, `tools`, and `mcp` are declared so the config
@@ -95,9 +92,17 @@ const entries: Record<CapabilityId, CapabilityEntry> = {
   peers: {
     manifest: {
       id: "peers",
-      description: "Reach other colonists through LiteLLM. Arrives in #9.",
+      description:
+        "Delegate a message to another colonist through the LiteLLM gateway. Requires LITELLM_API_KEY.",
       configSchema: peersBlock,
+      secrets: ["LITELLM_API_KEY"],
+      // The delegate extension is announced, never enforced: `metadata.delegate` decides.
+      contributes: { capabilities: { extensions: [DELEGATE_EXTENSION] } },
     },
+    // compose() hands the parsed block and the environment. The factory stays synchronous and
+    // network-free: discovery is the caller's, because `config explain` composes too.
+    factory: ({ env, config }) =>
+      createPeersCapability({ config: peersBlock.parse(config.capability), env }),
   },
 };
 
