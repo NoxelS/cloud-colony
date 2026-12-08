@@ -229,6 +229,16 @@ try {
         const models = modelSpans.filter(({ traceId }) => traceId === root.traceId);
         assert.equal(models.length, 1, "Each greeting trace includes its model request");
         assert.equal(models[0].parentSpanId, root.spanId);
+        const instructions = root.attributes.find(
+          ({ key }) => key === "gen_ai.system_instructions",
+        );
+        assert.deepEqual(JSON.parse(instructions.value.stringValue), [
+          { type: "text", content: "Answer clearly and accurately." },
+        ]);
+        const input = root.attributes.find(({ key }) => key === "gen_ai.input.messages");
+        assert.deepEqual(JSON.parse(input.value.stringValue), [
+          { role: "user", parts: [{ type: "text", content: "Reply with exactly: Hello world!" }] },
+        ]);
         const output = root.attributes.find(({ key }) => key === "gen_ai.output.messages");
         assert.deepEqual(JSON.parse(output.value.stringValue), [
           { role: "assistant", parts: [{ type: "text", content: "Hello world!" }] },

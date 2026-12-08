@@ -74,4 +74,4 @@ export function createTextGenerator(
   };
 }
 
-export { systemInstructions, userMessage };
+export { systemInstructions, textPart, userMessage };

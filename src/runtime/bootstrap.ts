@@ -4,7 +4,7 @@ import { createTextMessageHandler } from "./a2a/executor.js";
 import { startA2aServer } from "./a2a/server.js";
 import { type ColonistConfig, configPath, loadConfig } from "./config/load.js";
 import { readLiteLlmConfig } from "./litellm-config.js";
-import { createTextGenerator } from "./llm/client.js";
+import { createTextGenerator, systemInstructions, textPart, userMessage } from "./llm/client.js";
 import { createLiteLlmModel } from "./llm/model.js";
 import { LensOtlpTelemetry } from "./telemetry/lens-otlp.js";
 
@@ -76,6 +76,10 @@ export async function bootstrap(argv: string[]): Promise<void> {
                 attributes: {
                   "gen_ai.operation.name": "invoke_agent",
                   "gen_ai.agent.name": config.metadata.id,
+                  "gen_ai.system_instructions": JSON.stringify([textPart(systemInstructions)]),
+                  "gen_ai.input.messages": JSON.stringify([
+                    { role: "user", parts: [textPart(userMessage)] },
+                  ]),
                 },
               },
               (span) => generate({ context: withTelemetry(span, BACKGROUND_CONTEXT) }),
