@@ -15,7 +15,7 @@ colonist: FORCE
 	origin="http://127.0.0.1:$(A2A_PORT)"; \
 	container=$$(docker run --detach --rm \
 		--env-file "$(ENV_FILE)" \
-		--mount "type=bind,src=$(realpath $(CONFIG)),dst=/colonist.yaml,readonly" \
+		--mount "type=bind,src=$(abspath $(CONFIG)),dst=/colonist.yaml,readonly" \
 		--env COLONIST_CONFIG=/colonist.yaml \
 		--env "COLONIST_BASE_URL=$$origin/" \
 		--publish "127.0.0.1:$(A2A_PORT):8080" "cloud-colony-colonist:local"); \

@@ -5,7 +5,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { compose } from "../../src/runtime/capabilities/compose.js";
-import { describeCapabilityIds } from "../../src/runtime/capabilities/contract.js";
+import {
+  capabilityIds,
+  capabilityManifest,
+  describeCapabilityIds,
+} from "../../src/runtime/capabilities/contract.js";
 import { type ColonistConfig, parseConfig } from "../../src/runtime/config/load.js";
 
 // The test file sits in tests/contract/, so the repository root is three levels up.
@@ -64,11 +68,14 @@ it("composes nothing when no capability is enabled", () => {
   });
 });
 
-it("fails closed for the ids that declare no secret", () => {
-  // `tools` declares a secret and is covered separately; the others must fail closed on their own.
-  for (const id of ["memory", "mcp", "peers"]) {
+it("fails closed for every id this image declares without a factory", () => {
+  for (const id of capabilityIds) {
     const config = parse(`${base}capabilities:\n  ${id}: {}\n`);
-    expect(() => compose(config.capabilities, { env: {}, config })).toThrow(
+    // Satisfy each declared secret so the loop proves the fail-closed check, not the secret one.
+    const env = Object.fromEntries(
+      (capabilityManifest(id).secrets ?? []).map((name) => [name, "set"]),
+    );
+    expect(() => compose(config.capabilities, { env, config })).toThrow(
       new RegExp(`capability '${id}' is not implemented in this image\\.`),
     );
   }
