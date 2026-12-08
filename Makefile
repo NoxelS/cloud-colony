@@ -4,18 +4,23 @@ CONFIG ?= configs/colonist.yaml
 
 .PHONY: colonist FORCE
 
+# Append server.baseUrl to the mounted config so the card advertises the published host port,
+# not the container's internal 8080.
 colonist: FORCE
 	@test -r "$(ENV_FILE)" || { echo "Configure LiteLLM in $(ENV_FILE) before starting the colonist." >&2; exit 1; }
 	@test -r "$(CONFIG)" || { echo "Config $(CONFIG) not found." >&2; exit 1; }
 	docker build --file src/agents/colonist/Dockerfile --tag cloud-colony-colonist:local .
 	@set -eu; \
 	origin="http://127.0.0.1:$(A2A_PORT)"; \
+	config="$$(mktemp -t colonist-config.XXXXXX.yaml)"; \
+	trap 'rm -f "$$config"' EXIT; \
+	{ cat "$(CONFIG)"; printf '  baseUrl: %s/\n' "$$origin"; } > "$$config"; \
 	container=$$(docker run --detach --rm \
 		--env-file "$(ENV_FILE)" \
-		--mount "type=bind,src=$(CURDIR)/$(CONFIG),dst=/colonist.yaml,readonly" \
+		--mount "type=bind,src=$$config,dst=/colonist.yaml,readonly" \
 		--env COLONIST_CONFIG=/colonist.yaml \
 		--publish "127.0.0.1:$(A2A_PORT):8080" "cloud-colony-colonist:local"); \
-	trap 'docker stop --time 40 "$$container" >/dev/null 2>&1 || :' EXIT; \
+	trap 'docker stop --time 40 "$$container" >/dev/null 2>&1 || :; rm -f "$$config"' EXIT; \
 	trap 'exit 130' INT; \
 	trap 'exit 143' TERM; \
 	attempts=0; \

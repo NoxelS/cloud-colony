@@ -9,6 +9,9 @@ function usage(): string {
     "Usage:",
     "  pnpm colonist config check <path>   Validate a colonist YAML config.",
     "  pnpm colonist schema [--out <file>] Print the JSON schema for the colonist config.",
+    "",
+    "Note: the JSON schema cannot express the server.baseUrl origin refinement",
+    "(HTTP/HTTPS origin with no path, query, or fragment); config check enforces it.",
   ].join("\n");
 }
 

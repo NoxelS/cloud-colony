@@ -44,17 +44,18 @@ export const colonistSchema = z
       .meta({ description: "Identity and card text of this colonist." }),
     model: z
       .object({
-        provider: z.string().min(1).meta({
-          description: "Identifier of the model provider. Every colonist uses litellm today.",
+        provider: z.literal("litellm", {
+          error: 'must be "litellm". No other provider is wired yet; copy configs/colonist.yaml.',
         }),
         name: z.string().min(1).meta({
-          description: "Model name shown in the agent card, for example Qwen 3.8 27B.",
+          description:
+            "Human-readable model label recorded for the config. The runtime does not read it yet; the model ID and token budget stay hardcoded.",
         }),
       })
       .strict()
       .meta({
         description:
-          "Model identity used for card text. The model ID and token budget stay hardcoded in the runtime.",
+          "Model identity. Only the provider is consumed today; the model ID and token budget stay hardcoded in the runtime.",
       }),
     server: z
       .object({

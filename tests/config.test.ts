@@ -75,10 +75,35 @@ it("interpolates environment variables", () => {
   }
 });
 
-it("names the unset environment variable", () => {
+it("coerces an interpolated numeric port", () => {
+  process.env.COLONY_TEST_PORT = "9090";
+  const source = valid.replace("port: 8080", "port: ${COLONY_TEST_PORT}");
+  const file = write("colonist.yaml", source);
+  try {
+    const config = parseConfig(file, source);
+    expect(config.server.port).toBe(9090);
+  } finally {
+    delete process.env.COLONY_TEST_PORT;
+  }
+});
+
+it("names the unset environment variable with its field path", () => {
   const source = valid.replace("port: 8080", "port: ${COLONY_MISSING}");
   const file = write("colonist.yaml", source);
-  expect(() => parseConfig(file, source)).toThrow(/COLONY_MISSING/u);
+  expect(() => parseConfig(file, source)).toThrow(/server\.port: COLONY_MISSING/u);
+});
+
+it("rejects a model provider other than litellm", () => {
+  const source = valid.replace("provider: litellm", "provider: openai");
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(/model\.provider: must be "litellm"/u);
+});
+
+it("reports a YAML parse error with its real line number", () => {
+  const source = `${valid}\tbad-indent: true
+`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(/line 11/u);
 });
 
 it("resolves the config path from --config or COLONIST_CONFIG", () => {

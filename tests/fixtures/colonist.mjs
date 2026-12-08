@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const mode = process.argv[2] ?? "success";
@@ -94,7 +94,9 @@ const env = {
     LITELLM_TRACING_KEY: "smoke-test-tracing-key",
   }),
 };
-const config = `apiVersion: cloud-colony/v1
+const advertisedUrl = "http://colonist.example.test:8080/";
+function configText({ port, advertise }) {
+  return `apiVersion: cloud-colony/v1
 kind: Colonist
 metadata:
   id: ${agentId}
@@ -103,27 +105,42 @@ model:
   provider: litellm
   name: Qwen 3.8 27B
 server:
-  port: 0
-`;
-async function writableParent() {
-  for (const candidate of [process.env.TMPDIR, tmpdir(), "/tmp", dirname(entrypoint)]) {
-    if (!candidate) continue;
-    try {
-      return await mkdtemp(join(candidate, "cloud-colony-smoke-"));
-    } catch (error) {
-      const code = error?.code;
-      if (code !== "EROFS" && code !== "ENOENT") continue;
-    }
-  }
-  throw new Error("No writable directory for the smoke-test config.");
+  port: ${port}
+${advertise ? `  baseUrl: ${advertisedUrl}\n` : ""}`;
 }
+
+// The container check bind-mounts the config and sets COLONIST_CONFIG, so the fixture must use
+// it as-is (read-only rootfs, no writable temp dir). On the host, COLONIST_CONFIG is unset and the
+// fixture writes its own config into a temp directory.
+const mountedConfig = process.env.COLONIST_CONFIG;
 let directory;
 try {
-  directory = await writableParent();
-  await writeFile(join(directory, "colonist.yaml"), config);
-  env.COLONIST_CONFIG = join(directory, "colonist.yaml");
-  const child = spawn(process.execPath, [entrypoint], {
-    cwd: process.cwd(),
+  const childArgs = [];
+  let cwd = process.cwd();
+  if (mountedConfig) {
+    // Container: use the bind-mounted config; the port comes from that config.
+  } else if (mode === "dotenv") {
+    // Host dotenv: write a .env that points COLONIST_CONFIG at a config with an advertised origin,
+    // and load it with --env-file so the advertised-origin path is exercised through .env loading.
+    directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
+    cwd = directory;
+    const configPath = join(directory, "colonist.yaml");
+    await writeFile(configPath, configText({ port: 0, advertise: true }));
+    await writeFile(
+      join(directory, ".env"),
+      `LITELLM_BASE_URL=${baseUrl}\nLITELLM_API_KEY=${apiKey}\nCOLONIST_CONFIG=${configPath}\n`,
+    );
+    delete env.LITELLM_BASE_URL;
+    delete env.LITELLM_API_KEY;
+    childArgs.push("--env-file=.env");
+  } else {
+    directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
+    const configPath = join(directory, "colonist.yaml");
+    await writeFile(configPath, configText({ port: 0, advertise: false }));
+    env.COLONIST_CONFIG = configPath;
+  }
+  const child = spawn(process.execPath, [...childArgs, entrypoint], {
+    cwd,
     env,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -147,7 +164,9 @@ try {
     assert.equal(card.name, "Colonist");
     assert.equal(card.supportedInterfaces.length, 1);
     const [agentInterface] = card.supportedInterfaces;
-    assert.equal(agentInterface.url, `${origin}/`);
+    // Only the dotenv mode advertises an explicit baseUrl; the container mounts the reference
+    // config, which has no baseUrl, so it advertises the bound origin.
+    assert.equal(agentInterface.url, mode === "dotenv" ? advertisedUrl : `${origin}/`);
     assert.equal(agentInterface.protocolBinding, "JSONRPC");
     assert.equal(agentInterface.protocolVersion, "1.0");
     assert.equal(card.skills[0].id, agentId);

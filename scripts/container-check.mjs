@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -99,16 +100,17 @@ docker(
   { capture: true, timeout: 30_000 },
 );
 const fixture = fileURLToPath(new URL(`../${values.fixture}`, import.meta.url));
+// Resolve the config as given: an absolute path is used directly, a relative path is repo-relative.
 const config = values.config
-  ? fileURLToPath(new URL(`../${values.config}`, import.meta.url))
+  ? isAbsolute(values.config)
+    ? values.config
+    : fileURLToPath(new URL(`../${values.config}`, import.meta.url))
   : fileURLToPath(new URL("../configs/colonist.yaml", import.meta.url));
 const configArgs = [
   "--mount",
   `type=bind,src=${config},dst=/colonist.yaml,readonly`,
   "--env",
   "COLONIST_CONFIG=/colonist.yaml",
-  "--tmpfs",
-  "/tmp",
 ];
 docker(
   [

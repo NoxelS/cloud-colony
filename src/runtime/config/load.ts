@@ -18,17 +18,60 @@ function interpolate(name: string, env: NodeJS.ProcessEnv): string {
   return replacement;
 }
 
-function interpolateValue(value: unknown, file: string, env: NodeJS.ProcessEnv): unknown {
+function joinPath(base: string, key: string | number): string {
+  return base ? `${base}.${key}` : String(key);
+}
+
+// Interpolation replaces a whole string value, so the result is always a string. Coerce
+// numeric-looking strings back to numbers so `port: ${PORT}` still satisfies the number schema.
+function coerceScalar(value: string): string | number {
+  if (/^-?\d+$/.test(value)) return Number(value);
+  return value;
+}
+
+function interpolateValue(
+  value: unknown,
+  file: string,
+  path: string,
+  env: NodeJS.ProcessEnv,
+): unknown {
   if (typeof value === "string") {
-    return value.replace(interpolation, (_match, name: string) => interpolate(name, env));
+    const matches = [...value.matchAll(interpolation)];
+    if (matches.length === 0) return value;
+    // A value that is exactly one ${VAR} is a scalar substitution and may be coerced.
+    const whole = value.match(/^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/u)?.[1];
+    if (whole !== undefined) {
+      try {
+        return coerceScalar(interpolate(whole, env));
+      } catch (error) {
+        throw interpolationError(file, path, error);
+      }
+    }
+    return value.replace(interpolation, (_match, name: string) => {
+      try {
+        return interpolate(name, env);
+      } catch (error) {
+        throw interpolationError(file, path, error);
+      }
+    });
   }
-  if (Array.isArray(value)) return value.map((item) => interpolateValue(item, file, env));
+  if (Array.isArray(value)) {
+    return value.map((item, index) => interpolateValue(item, file, joinPath(path, index), env));
+  }
   if (value !== null && typeof value === "object") {
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, interpolateValue(item, file, env)]),
+      Object.entries(value).map(([key, item]) => [
+        key,
+        interpolateValue(item, file, joinPath(path, key), env),
+      ]),
     );
   }
   return value;
+}
+
+function interpolationError(file: string, path: string, error: unknown): Error {
+  const message = error instanceof Error ? error.message : "Interpolation failed.";
+  return parseError(file, path, message);
 }
 
 function describeIssues(issues: z.core.$ZodIssue[]): string {
@@ -65,7 +108,8 @@ export function parseConfig(
 ): ColonistConfig {
   const document = parseDocument(source, { prettyErrors: true });
   for (const error of document.errors) {
-    const path = error.pos?.[0] !== undefined ? `line ${error.pos[0] + 1}` : "(document)";
+    const line = error.linePos?.[0]?.line;
+    const path = line !== undefined ? `line ${line}` : "(document)";
     throw parseError(file, path, error.message);
   }
   const parsed = document.toJS({ maxAliasCount: 10 });
@@ -77,7 +121,7 @@ export function parseConfig(
     );
   }
 
-  const interpolated = interpolateValue(parsed, file, env);
+  const interpolated = interpolateValue(parsed, file, "", env);
   const result = colonistSchema.safeParse(interpolated);
   if (!result.success) {
     throw parseError(file, "", describeIssues(result.error.issues));

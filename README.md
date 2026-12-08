@@ -10,11 +10,11 @@ Use the Node.js version in [`.node-version`](.node-version) and the pnpm version
 pnpm install --frozen-lockfile
 cp -n .env.example .env
 chmod 600 .env
-# Set LITELLM_BASE_URL and LITELLM_API_KEY in .env.
+# Set LITELLM_BASE_URL and LITELLM_API_KEY in .env. COLONIST_CONFIG defaults to configs/colonist.yaml.
 pnpm dev
 ```
 
-The server listens on the port in the config (8080 by default). Discover it at `GET /.well-known/agent-card.json` and send an A2A `SendMessage` to the JSON-RPC URL advertised by the card. Each request uses a fresh in-memory conversation with the LiteLLM model `qwen3.8-27b`.
+The server reads its config from `COLONIST_CONFIG` (default `configs/colonist.yaml`) and listens on the port in that config (8080 by default). Discover it at `GET /.well-known/agent-card.json` and send an A2A `SendMessage` to the JSON-RPC URL advertised by the card. Each request uses a fresh in-memory conversation with the LiteLLM model `qwen3.8-27b`.
 
 `pnpm start` runs the compiled colonist at `dist/agents/colonist/index.js`; it reads injected environment variables and never loads `.env`. The image is `ghcr.io/noxels/cloud-colony-colonist`, built from `src/agents/colonist/Dockerfile`.
 
