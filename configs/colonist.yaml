@@ -1,0 +1,11 @@
+# Reference minimal colonist config. Mount this file into the container; the image never bakes it.
+apiVersion: cloud-colony/v1
+kind: Colonist
+metadata:
+  id: colonist
+  description: Returns a model-generated greeting.
+model:
+  provider: litellm
+  name: Qwen 3.8 27B
+server:
+  port: 8080

@@ -40,6 +40,7 @@ jobs:
           }
           JS
       - run: pnpm install --frozen-lockfile
+      - run: pnpm colonist config check configs/colonist.yaml
       - run: pnpm check
       - name: Preserve test reports
         if: always()
@@ -52,8 +53,6 @@ jobs:
 
   infrastructure:
     name: Infrastructure checks
-    outputs:
-      agents: ${{ steps.agents.outputs.list }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -64,29 +63,15 @@ jobs:
         with:
           node-version-file: .node-version
       - run: node scripts/lint-infra.mjs
-      - name: Discover agents
-        id: agents
-        run: |
-          agents="$(node scripts/list-agents.mjs)"
-          printf 'list=%s\n' "$agents" >> "$GITHUB_OUTPUT"
 
   containers:
-    name: Check agent image
+    name: Check colonist image
     if: github.event_name == 'pull_request'
     needs: [quality, infrastructure]
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.infrastructure.outputs.agents) }}
-    uses: ./.github/workflows/agent-image.yml
-    with:
-      agent: ${{ matrix.name }}
-      image: ${{ matrix.image }}
-      dockerfile: ${{ matrix.dockerfile }}
-      fixture: ${{ matrix.fixture }}
+    uses: ./.github/workflows/colonist-image.yml
 
   publish:
-    name: Publish agent image
+    name: Publish colonist image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [quality, infrastructure]
     permissions:
@@ -94,16 +79,8 @@ jobs:
       packages: write
       attestations: write
       id-token: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.infrastructure.outputs.agents) }}
-    uses: ./.github/workflows/agent-image.yml
+    uses: ./.github/workflows/colonist-image.yml
     with:
-      agent: ${{ matrix.name }}
-      image: ${{ matrix.image }}
-      dockerfile: ${{ matrix.dockerfile }}
-      fixture: ${{ matrix.fixture }}
       publish: true
 
   ci:
@@ -117,23 +94,21 @@ jobs:
         env:
           QUALITY: ${{ needs.quality.result }}
           INFRASTRUCTURE: ${{ needs.infrastructure.result }}
-          IMAGES: ${{ needs.containers.result }}
+          IMAGE: ${{ needs.containers.result }}
           PUBLISH: ${{ needs.publish.result }}
         run: |
           test "$QUALITY/$INFRASTRUCTURE" = success/success
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            test "$IMAGES/$PUBLISH" = success/skipped
+            test "$IMAGE/$PUBLISH" = success/skipped
           else
-            test "$IMAGES/$PUBLISH" = skipped/success
+            test "$IMAGE/$PUBLISH" = skipped/success
           fi
 
   release:
-    name: Release agent images
+    name: Release colonist image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [ci, infrastructure]
+    needs: [ci]
     permissions:
       contents: write
       packages: write
     uses: ./.github/workflows/release.yml
-    with:
-      agents: ${{ needs.infrastructure.outputs.agents }}

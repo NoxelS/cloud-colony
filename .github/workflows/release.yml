@@ -2,10 +2,6 @@ name: Release
 
 on:
   workflow_call:
-    inputs:
-      agents:
-        required: true
-        type: string
 
 jobs:
   release:
@@ -34,31 +30,28 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Promote the existing commit digests
+      - name: Promote the tested commit digest
         env:
-          AGENTS: ${{ inputs.agents }}
+          IMAGE: ghcr.io/noxels/cloud-colony-colonist
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
         shell: bash
         run: |
-          images="$(jq -er '.[].image' <<< "$AGENTS")"
-          while IFS= read -r image; do
-            source="$image:sha-$GITHUB_SHA"
-            target="$image:$RELEASE_TAG"
-            digest="$(docker buildx imagetools inspect "$source" --format '{{json .Manifest}}' | jq -er '.digest')"
-            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-            if existing="$(docker buildx imagetools inspect "$target" --format '{{json .Manifest}}' 2>/dev/null | jq -er '.digest')"; then
-              if [ "$existing" != "$digest" ]; then
-                echo "::error::$target already points to a different image."
-                exit 1
-              fi
-            else
-              docker buildx imagetools create --tag "$target" "$image@$digest"
+          source="$IMAGE:sha-$GITHUB_SHA"
+          target="$IMAGE:$RELEASE_TAG"
+          digest="$(docker buildx imagetools inspect "$source" --format '{{json .Manifest}}' | jq -er '.digest')"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          if existing="$(docker buildx imagetools inspect "$target" --format '{{json .Manifest}}' 2>/dev/null | jq -er '.digest')"; then
+            if [ "$existing" != "$digest" ]; then
+              echo "::error::$target already points to a different image."
+              exit 1
             fi
-            promoted="$(docker buildx imagetools inspect "$target" --format '{{json .Manifest}}' | jq -er '.digest')"
-            test "$promoted" = "$digest"
-            printf 'Container: %s\nDigest: %s@%s\n\n' "$target" "$image" "$digest" >> "$RUNNER_TEMP/release-notes.md"
-            echo "Released $image@$digest as $target."
-          done <<< "$images"
+          else
+            docker buildx imagetools create --tag "$target" "$IMAGE@$digest"
+          fi
+          promoted="$(docker buildx imagetools inspect "$target" --format '{{json .Manifest}}' | jq -er '.digest')"
+          test "$promoted" = "$digest"
+          printf 'Container: %s\nDigest: %s@%s\n\n' "$target" "$IMAGE" "$digest" >> "$RUNNER_TEMP/release-notes.md"
+          echo "Released $IMAGE@$digest as $target."
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

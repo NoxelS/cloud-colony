@@ -8,8 +8,8 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN npm install --global "pnpm@${PNPM_VERSION}" \
     && pnpm install --frozen-lockfile
 COPY tsconfig.json tsconfig.build.json ./
-COPY src/core ./src/core
-COPY src/agents/hello-world ./src/agents/hello-world
+COPY src/runtime ./src/runtime
+COPY src/agents/colonist ./src/agents/colonist
 RUN pnpm build && pnpm prune --prod
 
 FROM base AS agent-base
@@ -24,13 +24,13 @@ USER 1000:1000
 
 FROM agent-base AS runtime
 ARG VCS_REF=unknown
-LABEL org.opencontainers.image.title="cloud-colony hello-world agent" \
-    org.opencontainers.image.description="Hello-world A2A agent using pi-durable and LiteLLM" \
+LABEL org.opencontainers.image.title="cloud-colony colonist" \
+    org.opencontainers.image.description="Config-driven A2A colonist runtime using pi-durable and LiteLLM" \
     org.opencontainers.image.source="https://github.com/NoxelS/cloud-colony" \
     org.opencontainers.image.revision="${VCS_REF}"
-COPY --from=build /app/dist/core ./dist/core
-COPY --from=build /app/dist/agents/hello-world ./dist/agents/hello-world
+COPY --from=build /app/dist/runtime ./dist/runtime
+COPY --from=build /app/dist/agents/colonist ./dist/agents/colonist
 COPY --from=build /app/node_modules ./node_modules
 COPY package.json ./package.json
 EXPOSE 8080
-CMD ["node", "dist/agents/hello-world/index.js"]
+CMD ["node", "dist/agents/colonist/index.js"]

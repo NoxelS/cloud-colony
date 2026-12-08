@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { readLiteLlmConfig } from "../src/core/litellm-config.js";
+import { readLiteLlmConfig } from "../src/runtime/litellm-config.js";
 
 it("trims the LiteLLM URL and key", () => {
   expect(

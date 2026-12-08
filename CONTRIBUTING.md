@@ -21,13 +21,11 @@ The last two commands need a running Docker daemon. `pnpm format` applies format
 
 Use a Conventional Commit PR title, for example `chore: bootstrap Node tooling` or `fix: preserve task identity after restart`. Prefer squash merging so the PR title becomes the commit message.
 
-## Adding an agent
+## The colonist image
 
-Add `src/agents/<name>/index.ts`, `src/agents/<name>/Dockerfile`, and `tests/fixtures/<name>.mjs`. Use lowercase letters, digits, and hyphens in the name. The smoke fixture should execute the compiled agent against a deterministic mock and exit nonzero on failure.
+There is one image, `ghcr.io/noxels/cloud-colony-colonist`, built from `src/agents/colonist/Dockerfile`. Behaviour is driven by a mounted YAML config (`configs/colonist.yaml` is the reference); the image never bakes a config. The smoke fixture `tests/fixtures/colonist.mjs` executes the compiled entrypoint against a deterministic mock and exits nonzero on failure.
 
-Use the hello-world Dockerfile as the reference. Build from the repository root, package the agent's compiled entrypoint, required shared code from `src/core`, and production dependencies. Run the agent directly as a non-root user with root-owned application files.
-
-CI, infrastructure linting, and releases discover agents from that layout. Adding an agent needs no workflow edits. Images use `ghcr.io/noxels/cloud-colony-<name>`. All agents share the repository's version tag and GitHub Release.
+Run the agent directly as a non-root user with root-owned application files. CI, infrastructure linting, and releases all reference the single image; there is no per-agent discovery.
 
 ## Releases
 

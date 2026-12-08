@@ -1,6 +1,6 @@
 # cloud-colony
 
-A foundation for self-hosted cloud agents. Shared internal code lives in `src/core`; each runnable agent has its own entrypoint under `src/agents/`. The hello-world agent serves an Agent2Agent (A2A) 1.0 endpoint and generates greetings through pi-durable and LiteLLM.
+A foundation for self-hosted cloud agents. The shared runtime lives in `src/runtime`; the single `colonist` entrypoint under `src/agents/colonist/` serves an Agent2Agent (A2A) 1.0 endpoint and generates text through pi-durable and LiteLLM. Behaviour is driven by a mounted YAML config (`configs/colonist.yaml` is the reference); the image never bakes a config.
 
 ## Installation
 
@@ -14,10 +14,10 @@ chmod 600 .env
 pnpm dev
 ```
 
-The server listens on port 8080 by default. Discover it at `GET /.well-known/agent-card.json` and send an A2A `SendMessage` to the JSON-RPC URL advertised by the card. Each greeting uses a fresh in-memory conversation with the LiteLLM model `qwen3.8-27b`.
+The server listens on the port in the config (8080 by default). Discover it at `GET /.well-known/agent-card.json` and send an A2A `SendMessage` to the JSON-RPC URL advertised by the card. Each request uses a fresh in-memory conversation with the LiteLLM model `qwen3.8-27b`.
 
-`pnpm start` runs the compiled agent at `dist/agents/hello-world/index.js`; it reads injected environment variables and never loads `.env`. The image is `ghcr.io/noxels/cloud-colony-hello-world`, built specifically for the `hello-world` agent.
+`pnpm start` runs the compiled colonist at `dist/agents/colonist/index.js`; it reads injected environment variables and never loads `.env`. The image is `ghcr.io/noxels/cloud-colony-colonist`, built from `src/agents/colonist/Dockerfile`.
 
-Run `make hello-world-agent` to build and start the container and chat with it from your terminal. Type `/quit` or press Ctrl+C to exit. Set `LITELLM_BASE_URL` in `.env` to an endpoint reachable from Docker.
+Run `make colonist` to build and start the container and chat with it from your terminal. Type `/quit` or press Ctrl+C to exit. Set `LITELLM_BASE_URL` in `.env` to an endpoint reachable from Docker.
 
 [Documentation](docs/README.md)

@@ -4,11 +4,12 @@ import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const mode = process.argv[2] ?? "success";
-const entrypoint = resolve("dist/agents/hello-world/index.js");
+const entrypoint = resolve("dist/agents/colonist/index.js");
+const agentId = "colonist";
 const apiKey = "smoke-test-key";
 let requests = 0;
 const traceSpans = [];
@@ -25,7 +26,7 @@ const server = createServer(async (request, response) => {
     );
     traceSpans.push(...spans);
     if (
-      traceSpans.filter(({ name }) => name === "hello-world").length === 2 &&
+      traceSpans.filter(({ name }) => name === agentId).length === 2 &&
       traceSpans.filter(({ name }) => name === "pi.ai.request").length === 2
     ) {
       finishExport();
@@ -85,8 +86,6 @@ assert.ok(address && typeof address !== "string");
 const baseUrl = `http://127.0.0.1:${address.port}/v1`;
 const env = {
   ...process.env,
-  PORT: "0",
-  A2A_BASE_URL: "",
   LITELLM_BASE_URL: baseUrl,
   LITELLM_API_KEY: apiKey,
   LITELLM_MODEL: "must-not-override-the-hardcoded-model",
@@ -95,28 +94,39 @@ const env = {
     LITELLM_TRACING_KEY: "smoke-test-tracing-key",
   }),
 };
-const advertisedUrl = "http://hello-world.example.test:8080/";
+const config = `apiVersion: cloud-colony/v1
+kind: Colonist
+metadata:
+  id: ${agentId}
+  description: Returns a model-generated greeting.
+model:
+  provider: litellm
+  name: Qwen 3.8 27B
+server:
+  port: 0
+`;
+async function writableParent() {
+  for (const candidate of [process.env.TMPDIR, tmpdir(), "/tmp", dirname(entrypoint)]) {
+    if (!candidate) continue;
+    try {
+      return await mkdtemp(join(candidate, "cloud-colony-smoke-"));
+    } catch (error) {
+      const code = error?.code;
+      if (code !== "EROFS" && code !== "ENOENT") continue;
+    }
+  }
+  throw new Error("No writable directory for the smoke-test config.");
+}
 let directory;
 try {
-  if (mode === "dotenv") {
-    directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
-    await writeFile(
-      join(directory, ".env"),
-      `LITELLM_BASE_URL=${baseUrl}\nLITELLM_API_KEY=${apiKey}\nA2A_BASE_URL=${advertisedUrl}\n`,
-    );
-    delete env.A2A_BASE_URL;
-    delete env.LITELLM_BASE_URL;
-    delete env.LITELLM_API_KEY;
-  }
-  const child = spawn(
-    process.execPath,
-    [...(mode === "dotenv" ? ["--env-file=.env"] : []), entrypoint],
-    {
-      cwd: directory ?? process.cwd(),
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
+  directory = await writableParent();
+  await writeFile(join(directory, "colonist.yaml"), config);
+  env.COLONIST_CONFIG = join(directory, "colonist.yaml");
+  const child = spawn(process.execPath, [entrypoint], {
+    cwd: process.cwd(),
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   const exited = once(child, "exit");
   const lines = createInterface({ input: child.stdout });
   const deadline = setTimeout(() => child.kill("SIGKILL"), 8_000);
@@ -134,13 +144,13 @@ try {
     const discovery = await fetch(`${origin}/.well-known/agent-card.json`);
     assert.equal(discovery.status, 200);
     const card = await discovery.json();
-    assert.equal(card.name, "Hello World");
+    assert.equal(card.name, "Colonist");
     assert.equal(card.supportedInterfaces.length, 1);
     const [agentInterface] = card.supportedInterfaces;
-    assert.equal(agentInterface.url, mode === "dotenv" ? advertisedUrl : `${origin}/`);
+    assert.equal(agentInterface.url, `${origin}/`);
     assert.equal(agentInterface.protocolBinding, "JSONRPC");
     assert.equal(agentInterface.protocolVersion, "1.0");
-    assert.equal(card.skills[0].id, "greet");
+    assert.equal(card.skills[0].id, agentId);
     assert.equal(card.capabilities.streaming ?? false, false);
     assert.equal(requests, 0);
 
@@ -210,12 +220,12 @@ try {
         exported,
         exited.then(() => assert.fail("Agent exited before exporting both greeting traces")),
       ]);
-      const roots = traceSpans.filter(({ name }) => name === "hello-world");
+      const roots = traceSpans.filter(({ name }) => name === agentId);
       const modelSpans = traceSpans.filter(({ name }) => name === "pi.ai.request");
       assert.notEqual(roots[0].traceId, roots[1].traceId);
       for (const root of roots) {
         const spans = traceSpans.filter(({ traceId }) => traceId === root.traceId);
-        assert.deepEqual(spans.map(({ name }) => name).sort(), ["hello-world", "pi.ai.request"]);
+        assert.deepEqual(spans.map(({ name }) => name).sort(), [agentId, "pi.ai.request"]);
         const models = modelSpans.filter(({ traceId }) => traceId === root.traceId);
         assert.equal(models.length, 1, "Each greeting trace includes its model request");
         assert.equal(models[0].parentSpanId, root.spanId);
