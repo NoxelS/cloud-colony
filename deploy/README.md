@@ -92,13 +92,16 @@ stringData:
 ## LiteLLM side of the contract
 
 The colonist serves its own A2A card at `/.well-known/agent-card.json`, derived from the mounted
-config. LiteLLM does not fetch that card: in LiteLLM v1.110.3
-(`a2a_endpoints.py:get_agent_card`), an `agent_card_params` entry with no fields returns 404, and
-an entry with fields serves exactly those configured fields with only the URL rewritten. The
-`proxy_config.agents` entry must therefore carry the card fields, and the copy must be regenerated
-whenever the colonist card changes.
+config; that served card is the source of truth. LiteLLM does not fetch it. In LiteLLM 1.110.x
+(`a2a_endpoints.py:get_agent_card`) the proxy serves the configured `agent_card_params` fields
+verbatim, rewriting only the URL to point at the proxy, and a URL-only entry registers but serves
+a card that is just that URL. The `proxy_config.agents` entry must therefore carry the card
+fields, generated from the served card at deploy time (fetch `/.well-known/agent-card.json` and
+write its fields into `agent_card_params`), and regenerated whenever the colonist card changes.
+See the Sisyphus rollout section of `docs/README.md` for the full rationale and the golden card
+(`tests/contract/card.golden.json`) for the reference field values.
 
-Before (card fields duplicated, URL pointing at the old agent):
+The entry for this colonist, with the field values taken from the served card:
 
 ```yaml
 agents:
@@ -108,7 +111,7 @@ agents:
       description: Returns a model-generated greeting.
       url: http://colonist-colonist.cloud-colony.svc.cluster.local:8080/
       protocolVersion: "1.0"
-      version: "1.0.0"
+      version: "0.0.0"
       capabilities:
         streaming: false
       defaultInputModes: [text/plain]
@@ -120,31 +123,6 @@ agents:
           tags: []
           examples: []
 ```
-
-After (same shape, URL pointed at this colonist):
-
-```yaml
-agents:
-  - agent_name: colonist
-    agent_card_params:
-      name: Colonist
-      description: Returns a model-generated greeting.
-      url: http://colonist-colonist.cloud-colony.svc.cluster.local:8080/
-      protocolVersion: "1.0"
-      version: "1.0.0"
-      capabilities:
-        streaming: false
-      defaultInputModes: [text/plain]
-      defaultOutputModes: [text/plain]
-      skills:
-        - id: colonist
-          name: Colonist
-          description: Returns a model-generated greeting.
-          tags: []
-          examples: []
-```
-
-The card the colonist serves is the source of truth; keep the LiteLLM copy in sync with it.
 
 ## Reciprocal network policies
 
@@ -163,25 +141,25 @@ the `cloud-colony` namespace:
 ```yaml
 # ingress: allow the colonist to reach LiteLLM on 4000
 - fromEndpoints:
-    - matchLabels:
-        k8s:io.kubernetes.pod.namespace: cloud-colony
-        k8s:app.kubernetes.io/name: colonist
-        k8s:app.kubernetes.io/instance: colonist
-  toPorts:
-    - ports:
-        - port: "4000"
-          protocol: TCP
+   - matchLabels:
+       k8s:io.kubernetes.pod.namespace: cloud-colony
+       k8s:app.kubernetes.io/name: colonist
+       k8s:app.kubernetes.io/instance: colonist
+ toPorts:
+   - ports:
+       - port: "4000"
+         protocol: TCP
 
 # egress: allow LiteLLM to reach the colonist on 8080
 - toEndpoints:
-    - matchLabels:
-        k8s:io.kubernetes.pod.namespace: cloud-colony
-        k8s:app.kubernetes.io/name: colonist
-        k8s:app.kubernetes.io/instance: colonist
-  toPorts:
-    - ports:
-        - port: "8080"
-          protocol: TCP
+   - matchLabels:
+       k8s:io.kubernetes.pod.namespace: cloud-colony
+       k8s:app.kubernetes.io/name: colonist
+       k8s:app.kubernetes.io/instance: colonist
+ toPorts:
+   - ports:
+       - port: "8080"
+         protocol: TCP
 ```
 
 ### `infrastructure/lens/network-policy.yaml`
@@ -192,14 +170,14 @@ existing `hello-world` rule:
 ```yaml
 # ingress: allow the colonist to reach Lens on 4318
 - fromEndpoints:
-    - matchLabels:
-        k8s:io.kubernetes.pod.namespace: cloud-colony
-        k8s:app.kubernetes.io/name: colonist
-        k8s:app.kubernetes.io/instance: colonist
-  toPorts:
-    - ports:
-        - port: "4318"
-          protocol: TCP
+   - matchLabels:
+       k8s:io.kubernetes.pod.namespace: cloud-colony
+       k8s:app.kubernetes.io/name: colonist
+       k8s:app.kubernetes.io/instance: colonist
+ toPorts:
+   - ports:
+       - port: "4318"
+         protocol: TCP
 ```
 
 Without these edits the colonist boots but its model requests and trace exports are dropped by the
