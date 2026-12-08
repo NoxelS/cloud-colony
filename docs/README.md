@@ -105,28 +105,15 @@ When deploying, run the published image by digest in a one-replica Deployment be
 
 Allow LiteLLM egress to the colonist and colonist ingress from LiteLLM on TCP 8080. Allow colonist egress to LiteLLM and LiteLLM ingress from the colonist on TCP 4000, as well as colonist egress to cluster DNS. Keep the colonist Service private because the local A2A listener relies on the network boundary. Clients authenticate at LiteLLM.
 
-In the LiteLLM HelmRelease, add the following under `values.proxy_config`. This example assumes a Service named `colonist` in the `cloud-colony` namespace.
+In the LiteLLM HelmRelease, add the following under `values.proxy_config`. This example assumes a Service named `colonist` in the `cloud-colony` namespace. The colonist serves the card itself at `/.well-known/agent-card.json`, derived from the mounted config; keep the LiteLLM entry to `agent_name` and `url` so the served card stays the single source of truth.
 
 ```yaml
 agents:
   - agent_name: colonist
-    agent_card_params:
-      name: Colonist
-      description: Returns a model-generated greeting.
-      url: http://colonist.cloud-colony.svc.cluster.local:8080/
-      protocolVersion: "1.0"
-      version: "1.0.0"
-      capabilities:
-        streaming: false
-      defaultInputModes: [text/plain]
-      defaultOutputModes: [text/plain]
-      skills:
-        - id: colonist
-          name: Colonist
-          description: Returns a model-generated greeting.
-          tags: []
-          examples: []
+    url: http://colonist.cloud-colony.svc.cluster.local:8080/
 ```
+
+The served card for the reference config is the committed golden file, `tests/contract/card.golden.json`: name and description from `metadata`, version from the runtime package version unless the config overrides it, `text/plain` input and output modes, and the base text-generation skill plus the skills and capability flags every enabled capability contributes. The card JSON is byte-stable across runs, so #12 can document it and CI can diff it.
 
 Verify the colonist through `GET /v1/agents` and `GET /a2a/colonist/.well-known/agent-card.json` on `https://ai.noel.fyi`. Check that the card advertises the public HTTPS gateway URL, that a permitted virtual key receives a greeting there, and that a restricted key without the colonist grant is denied. Review existing unrestricted keys before onboarding the colonist.
 

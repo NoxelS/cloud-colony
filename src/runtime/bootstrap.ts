@@ -1,59 +1,13 @@
-import type { AgentCard } from "@a2a-js/sdk";
 import { BACKGROUND_CONTEXT, withTelemetry } from "@earendil-works/chord/context";
+import { buildAgentCard } from "./a2a/card.js";
 import { createTextMessageHandler } from "./a2a/executor.js";
 import { startA2aServer } from "./a2a/server.js";
-import type { Composition } from "./capabilities/compose.js";
 import { compose } from "./capabilities/compose.js";
-import { type ColonistConfig, configPath, loadConfig } from "./config/load.js";
+import { configPath, loadConfig } from "./config/load.js";
 import { readLiteLlmConfig } from "./litellm-config.js";
 import { createTextGenerator, systemInstructions, textPart, userMessage } from "./llm/client.js";
 import { createLiteLlmModel } from "./llm/model.js";
 import { LensOtlpTelemetry } from "./telemetry/lens-otlp.js";
-
-function cardName(id: string): string {
-  return id
-    .split("-")
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
-}
-
-function cardMetadata(
-  config: ColonistConfig,
-  composition: Composition,
-): Omit<AgentCard, "supportedInterfaces"> {
-  return {
-    name: cardName(config.metadata.id),
-    description: config.metadata.description,
-    version: "1.0.0",
-    provider: undefined,
-    capabilities: {
-      streaming: false,
-      pushNotifications: false,
-      extendedAgentCard: false,
-      // No capability contributes extensions yet; #8 merges them into the served card.
-      extensions: composition.cardContributions.flatMap(
-        (entry) => entry.capabilities?.extensions ?? [],
-      ),
-    },
-    securitySchemes: {},
-    securityRequirements: [],
-    defaultInputModes: ["text/plain"],
-    defaultOutputModes: ["text/plain"],
-    signatures: [],
-    skills: [
-      {
-        id: config.metadata.id,
-        name: cardName(config.metadata.id),
-        description: config.metadata.description,
-        tags: [],
-        examples: [],
-        inputModes: ["text/plain"],
-        outputModes: ["text/plain"],
-        securityRequirements: [],
-      },
-    ],
-  };
-}
 
 export async function bootstrap(argv: string[]): Promise<void> {
   const file = configPath(argv, process.env);
@@ -70,12 +24,11 @@ export async function bootstrap(argv: string[]): Promise<void> {
       ? new LensOtlpTelemetry(endpoint, tracingKey, `cloud-colony-${config.metadata.id}`)
       : undefined;
 
-  const { model, models } = createLiteLlmModel(baseUrl, apiKey);
+  const { model, models } = createLiteLlmModel(baseUrl, apiKey, config.model.name);
   const generate = createTextGenerator(models, model);
-  const metadata = cardMetadata(config, composition);
 
   await startA2aServer(
-    metadata,
+    () => buildAgentCard({ config, composition }),
     (card) =>
       createTextMessageHandler(card, async () => {
         try {

@@ -40,6 +40,9 @@ export const colonistSchema = z
         description: z.string().min(1).meta({
           description: "One-line description shown in the A2A agent card.",
         }),
+        version: z.string().min(1).optional().meta({
+          description: "Card version to serve. Defaults to the runtime package version.",
+        }),
       })
       .strict()
       .meta({ description: "Identity and card text of this colonist." }),
@@ -50,13 +53,13 @@ export const colonistSchema = z
         }),
         name: z.string().min(1).meta({
           description:
-            "Human-readable model label recorded for the config. The runtime does not read it yet; the model ID and token budget stay hardcoded.",
+            "Human-readable model label the runtime names the model with. The model ID and token budget stay hardcoded.",
         }),
       })
       .strict()
       .meta({
         description:
-          "Model identity. Only the provider is consumed today; the model ID and token budget stay hardcoded in the runtime.",
+          "Model identity. The provider and the label are consumed; the model ID and token budget stay hardcoded in the runtime.",
       }),
     server: z
       .object({
