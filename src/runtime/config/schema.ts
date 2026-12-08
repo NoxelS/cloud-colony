@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { capabilitiesSchema, describeCapabilitiesError } from "../capabilities/schema.js";
 
 function isHttpOrigin(value: string): boolean {
   const url = URL.parse(value);
@@ -72,9 +73,9 @@ export const colonistSchema = z
       })
       .strict()
       .meta({ description: "A2A listener settings." }),
-    capabilities: z.object({}).strict().optional().meta({
+    capabilities: capabilitiesSchema.optional().meta({
       description:
-        "Capability switches. Only an empty object or absence is accepted until the capability registry lands.",
+        "Capabilities this colonist enables. Absence or an empty object means text generation only.",
     }),
   })
   .strict()
@@ -82,5 +83,10 @@ export const colonistSchema = z
     title: "Colonist",
     description: "Configuration of one colonist agent.",
   });
+
+/** Describe a failed parse. Capability blocks name the ids a config may use instead. */
+export function describeConfigIssues(issues: z.core.$ZodIssue[]): string {
+  return describeCapabilitiesError(issues);
+}
 
 export type ColonistConfig = z.infer<typeof colonistSchema>;

@@ -1,28 +1,88 @@
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { toJSONSchema } from "zod";
-import { loadConfig } from "../runtime/config/load.js";
+import { compose } from "../runtime/capabilities/compose.js";
+import { type InterpolationRecord, loadConfigDetail } from "../runtime/config/load.js";
 import { colonistSchema } from "../runtime/config/schema.js";
+
+const REDACTED = "***";
 
 function usage(): string {
   return [
     "Usage:",
-    "  pnpm colonist config check <path>   Validate a colonist YAML config.",
-    "  pnpm colonist schema [--out <file>] Print the JSON schema for the colonist config.",
+    "  pnpm colonist config check <path>      Validate a colonist YAML config.",
+    "  pnpm colonist config explain <path>    Print the resolved config and what it enables.",
+    "  pnpm colonist schema [--out <file>]    Print the JSON schema for the colonist config.",
     "",
     "Note: the JSON schema cannot express the server.baseUrl origin refinement",
     "(HTTP/HTTPS origin with no path, query, or fragment); config check enforces it.",
   ].join("\n");
 }
 
+function requirePath(command: string, value: string | undefined): string {
+  if (!value || value.startsWith("-"))
+    throw new Error(`${command} requires a path to a colonist YAML file.`);
+  return resolve(value);
+}
+
+/**
+ * Replace values that came from the environment. A config may interpolate a key, and printing that
+ * value would put a credential in a terminal or a log.
+ */
+function redact(value: unknown, interpolated: InterpolationRecord, path: string): unknown {
+  if (interpolated.substituted.has(path)) return REDACTED;
+  if (Array.isArray(value)) {
+    return value.map((item, index) => redact(item, interpolated, joinPath(path, index)));
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        redact(item, interpolated, joinPath(path, key)),
+      ]),
+    );
+  }
+  return value;
+}
+
+function joinPath(base: string, key: string | number): string {
+  return base ? `${base}.${key}` : String(key);
+}
+
+function explain(file: string): void {
+  const { config, interpolated } = loadConfigDetail(file);
+  const composition = compose(config.capabilities, { env: process.env, config });
+  const enabled = composition.enabled.map(({ id }) => id);
+  console.log(`Resolved config: ${file}`);
+  console.log(JSON.stringify(redact(config, interpolated, ""), null, 2));
+  console.log(
+    `Capabilities: ${enabled.length > 0 ? enabled.join(", ") : "none (text generation only)."}`,
+  );
+  // Names only: a value would put a credential in a log.
+  console.log(
+    `Required secrets: ${
+      composition.requiredSecrets.length > 0 ? composition.requiredSecrets.join(", ") : "none."
+    }`,
+  );
+  console.log(
+    `Required egress: ${
+      composition.requiredEgress.length > 0
+        ? composition.requiredEgress.map(({ host, port }) => `${host}:${port}`).join(", ")
+        : "none beyond LiteLLM."
+    }`,
+  );
+}
+
 function main(argv: string[]): void {
   const [command, ...rest] = argv;
-  if (command === "config" && rest[0] === "check") {
-    const file = rest[1];
-    if (!file || file.startsWith("-")) {
-      throw new Error("config check requires a path to a colonist YAML file.");
+  if (command === "config" && (rest[0] === "check" || rest[0] === "explain")) {
+    const verb = rest[0];
+    const file = requirePath(`config ${verb}`, rest[1]);
+    if (verb === "explain") {
+      explain(file);
+      return;
     }
-    loadConfig(resolve(file));
+    loadConfigDetail(file);
     console.log(`${file}: valid colonist config.`);
     return;
   }
@@ -45,4 +105,11 @@ function main(argv: string[]): void {
   throw new Error(`Unknown command: ${command ?? "(none)"}.\n${usage()}`);
 }
 
-main(process.argv.slice(2));
+try {
+  main(process.argv.slice(2));
+} catch (error) {
+  // One actionable line and a non-zero exit: an uncaught throw would print a stack trace for a
+  // config the operator can read.
+  console.error(error instanceof Error ? error.message : "The colonist config could not be read.");
+  process.exitCode = 1;
+}

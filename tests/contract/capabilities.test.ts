@@ -1,0 +1,184 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { assertSecretsSet, compose } from "../../src/runtime/capabilities/compose.js";
+import { capabilityIds, describeCapabilityIds } from "../../src/runtime/capabilities/contract.js";
+import {
+  type ColonistConfig,
+  parseConfig,
+  parseConfigDetail,
+} from "../../src/runtime/config/load.js";
+
+// The test file sits in tests/contract/, so the repository root is three levels up.
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const tsx = fileURLToPath(import.meta.resolve("tsx/cli"));
+const base = `apiVersion: cloud-colony/v1
+kind: Colonist
+metadata:
+  id: contract-test
+  description: A contract-test colonist.
+model:
+  provider: litellm
+  name: Qwen 3.8 27B
+server:
+  port: 8080
+`;
+
+let directory: string;
+
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "cloud-colony-contract-"));
+});
+
+afterEach(() => {
+  rmSync(directory, { recursive: true, force: true });
+});
+
+function write(name: string, source: string): string {
+  const file = join(directory, name);
+  writeFileSync(file, source);
+  return file;
+}
+
+function parse(source: string): ColonistConfig {
+  return parseConfig(write("colonist.yaml", source), source);
+}
+
+function runCli(
+  args: string[],
+  environment: NodeJS.ProcessEnv = {},
+): { status: number | null; stdout: string; stderr: string } {
+  const result = spawnSync(process.execPath, [tsx, join(root, "src/cli/colonist.ts"), ...args], {
+    cwd: root,
+    encoding: "utf8",
+    // An exported override would change the advertised origin these cases assert.
+    env: { ...process.env, NODE_NO_WARNINGS: "1", COLONIST_BASE_URL: undefined, ...environment },
+    timeout: 30_000,
+  });
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+it("composes nothing when no capability is enabled", () => {
+  const config = parse(base);
+  expect(config.capabilities).toBeUndefined();
+  expect(compose(config.capabilities, { env: {}, config })).toEqual({
+    enabled: [],
+    cardContributions: [],
+    requiredSecrets: [],
+    requiredEgress: [],
+  });
+});
+
+it("fails closed for every id this image declares without a factory", () => {
+  // `peers` needs a peer named before its block is valid; the others take an empty block.
+  for (const id of capabilityIds) {
+    const block = id === "peers" ? "    allow: [some-peer]\n" : "    {}\n";
+    const config = parse(`${base}capabilities:\n  ${id}:\n${block}`);
+    expect(() => compose(config.capabilities, { env: {}, config })).toThrow(
+      new RegExp(`capability '${id}' is not implemented in this image\\.`),
+    );
+  }
+});
+
+it("reports the unimplemented capability before any secret it might declare", () => {
+  // Exporting a key cannot make an unimplemented capability work, so that is the message.
+  const config = parse(`${base}capabilities:\n  tools: {}\n`);
+  expect(() => compose(config.capabilities, { env: { TOOLS_API_KEY: "set" }, config })).toThrow(
+    /capability 'tools' is not implemented in this image\./u,
+  );
+});
+
+it("names a declared secret that is not set", () => {
+  // Driven with a test-only declaration: no shipped capability declares a secret it cannot use.
+  const declared = { secrets: ["COLONY_TEST_SECRET"] } as const;
+  expect(() => assertSecretsSet("tools", declared, {})).toThrow(
+    /capability 'tools' requires 'COLONY_TEST_SECRET'\. Set them in the process environment/u,
+  );
+  expect(() => assertSecretsSet("tools", declared, { COLONY_TEST_SECRET: "set" })).not.toThrow();
+  expect(() => assertSecretsSet("tools", declared, { COLONY_TEST_SECRET: "  " })).toThrow(
+    /'COLONY_TEST_SECRET'/u,
+  );
+});
+
+it("rejects an unknown capability id at parse time", () => {
+  const source = `${base}capabilities:\n  bogus: {}\n`;
+  expect(() => parse(source)).toThrow(
+    new RegExp(
+      `unknown capability 'bogus'\\. Valid capabilities are ${describeCapabilityIds()}\\.`,
+    ),
+  );
+});
+
+it("validates a capability block against its own schema", () => {
+  const source = `${base}capabilities:\n  mcp:\n    endpoint: http://mcp.example.test\n`;
+  expect(() => parse(source)).toThrow(/capabilities\.mcp: Unrecognized key: "endpoint"/u);
+});
+
+it("requires peers to name a peer before the config is valid", () => {
+  expect(() => parse(`${base}capabilities:\n  peers: {}\n`)).toThrow(
+    /capabilities\.peers\.allow: is required/u,
+  );
+  expect(() => parse(`${base}capabilities:\n  peers:\n    allow: []\n`)).toThrow(
+    /capabilities\.peers\.allow: must name at least one peer\./u,
+  );
+  const named = parse(`${base}capabilities:\n  peers:\n    allow: [researcher]\n`);
+  expect(named.capabilities?.peers).toEqual({ allow: ["researcher"] });
+});
+
+it("rejects an invalid COLONIST_BASE_URL wherever the config is read", () => {
+  const file = write("colonist.yaml", base);
+  const source = readFileSync(file, "utf8");
+  for (const read of [
+    () => parseConfig(file, source, { COLONIST_BASE_URL: "not-an-origin" }),
+    () => parseConfigDetail(file, source, { COLONIST_BASE_URL: "not-an-origin" }).config,
+  ]) {
+    expect(read).toThrow(/server\.baseUrl: must be an HTTP or HTTPS origin/u);
+  }
+});
+
+it("explains the reference config without capabilities or egress", () => {
+  const result = runCli(["config", "explain", join(root, "configs/colonist.yaml")]);
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain("Capabilities: none (text generation only).");
+  expect(result.stdout).toContain("Required secrets: none.");
+  expect(result.stdout).toContain("Required egress: none beyond LiteLLM.");
+});
+
+it("never prints a value the config took from the environment", () => {
+  const secret = "sk-do-not-print-me";
+  // Built from parts so this file does not carry a literal `${VAR}` the linter reads as a template.
+  const reference = ["name: ", "${", "COLONY_TEST_SECRET", "}"].join("");
+  const source = base.replace("name: Qwen 3.8 27B", reference);
+  const result = runCli(["config", "explain", write("secret.yaml", source)], {
+    COLONY_TEST_SECRET: secret,
+  });
+  expect(result.status).toBe(0);
+  expect(result.stdout).not.toContain(secret);
+  expect(result.stdout).toContain('"name": "***"');
+  // The description and the port are not interpolated, so they stay legible.
+  expect(result.stdout).toContain("A contract-test colonist.");
+  expect(result.stdout).toContain('"port": 8080');
+});
+
+it("reports one actionable line and exits non-zero on an invalid config", () => {
+  const source = base.replace("kind: Colonist", "kind: NotAColonist");
+  const result = runCli(["config", "explain", write("invalid.yaml", source)]);
+  expect(result.status).not.toBe(0);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("kind:");
+  expect(result.stderr.trim().split("\n")).toHaveLength(1);
+});
+
+it("fails closed when explain meets an unimplemented capability", () => {
+  const result = runCli([
+    "config",
+    "explain",
+    write("mcp.yaml", `${base}capabilities:\n  mcp: {}\n`),
+  ]);
+  expect(result.status).not.toBe(0);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("capability 'mcp' is not implemented in this image.");
+});

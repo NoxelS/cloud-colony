@@ -113,3 +113,40 @@ it("resolves the config path from --config or COLONIST_CONFIG", () => {
   expect(resolveConfigPath([], { COLONIST_CONFIG: "from-env.yaml" })).toBe("from-env.yaml");
   expect(resolveConfigPath([], {})).toBeUndefined();
 });
+
+it("rejects an unknown capability id and lists the valid ones", () => {
+  const source = `${valid}capabilities:\n  bogus: {}\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(
+    /capabilities: unknown capability 'bogus'\. Valid capabilities are 'memory', 'tools', 'mcp', 'peers'\./u,
+  );
+});
+
+it("accepts an absent and an empty capabilities block", () => {
+  expect(parseConfig(write("colonist.yaml", valid), valid).capabilities).toBeUndefined();
+  const empty = `${valid}capabilities: {}\n`;
+  expect(parseConfig(write("empty.yaml", empty), empty).capabilities).toEqual({});
+});
+
+it("validates a capability block against its own schema", () => {
+  const source = `${valid}capabilities:\n  mcp:\n    endpoint: http://mcp.example.test\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(
+    /capabilities\.mcp: Unrecognized key: "endpoint"/u,
+  );
+});
+
+it("takes the advertised origin from COLONIST_BASE_URL", () => {
+  const file = write("colonist.yaml", valid);
+  const config = parseConfig(file, valid, { COLONIST_BASE_URL: "http://127.0.0.1:8081/" });
+  expect(config.server.baseUrl).toBe("http://127.0.0.1:8081/");
+});
+
+it("keeps a configured baseUrl when COLONIST_BASE_URL is unset", () => {
+  const source = valid.replace(
+    "  port: 8080\n",
+    "  port: 8080\n  baseUrl: https://colonist.example.test/\n",
+  );
+  const file = write("colonist.yaml", source);
+  expect(parseConfig(file, source, {}).server.baseUrl).toBe("https://colonist.example.test/");
+});
