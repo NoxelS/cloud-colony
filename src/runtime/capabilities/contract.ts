@@ -1,7 +1,6 @@
 import type { AgentCapabilities, AgentSkill } from "@a2a-js/sdk";
 import { z } from "zod";
-import { isHttpOrigin, originHint } from "./origin.js";
-import { createPeersCapability, DELEGATE_EXTENSION, type PeersConfig } from "./peers/directory.js";
+import { createPeersCapability, DELEGATE_EXTENSION, peersBlock } from "./peers/directory.js";
 
 export type CapabilityId = "memory" | "tools" | "mcp" | "peers";
 
@@ -64,31 +63,6 @@ export interface CapabilityEntry {
 const emptyBlock = z.object({}).strict();
 
 /**
- * `peers` reaches other colonists through LiteLLM. The allow list is required and non-empty, so a
- * config that enables it with nothing to call fails at parse time with a readable message.
- *
- * A peer name becomes a URL path segment at the gateway and a skill id on the card, so the shape
- * is checked here rather than rejected later by a 404. `gatewayBaseUrl` overrides the LiteLLM
- * origin and must already be an origin: the peers module strips any path it is handed.
- */
-const peersBlock = z
-  .object({
-    allow: z
-      .array(
-        z
-          .string()
-          .regex(/^[a-z0-9-]+$/, {
-            error:
-              "must contain only lowercase letters, digits, and hyphens, because a peer name becomes a URL path segment.",
-          })
-          .min(1),
-      )
-      .min(1, { error: "must name at least one peer." }),
-    gatewayBaseUrl: z.string().refine(isHttpOrigin, { error: originHint }).optional(),
-  })
-  .strict();
-
-/**
  * The four ids this image knows. `memory`, `tools`, and `mcp` are declared so the config
  * vocabulary is complete and an operator gets the declared reason instead of a parse error, but
  * they ship without a factory: enabling one fails closed rather than silently no-opping.
@@ -128,7 +102,7 @@ const entries: Record<CapabilityId, CapabilityEntry> = {
     // compose() hands the parsed block and the environment. The factory stays synchronous and
     // network-free: discovery is the caller's, because `config explain` composes too.
     factory: ({ env, config }) =>
-      createPeersCapability({ config: config.capability as PeersConfig, env }),
+      createPeersCapability({ config: peersBlock.parse(config.capability), env }),
   },
 };
 

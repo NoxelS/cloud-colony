@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { peerUrl } from "./directory.js";
 
 // A2A 1.0 on the wire: a text part is `{ text }` and a role is the string name. The SDK's internal
 // `Part`/`Role` shapes are codec inputs, not what travels, so this module speaks the wire format.
@@ -45,7 +46,7 @@ export function createPeerClient(input: {
   return {
     async send(peer: string, prompt: string): Promise<string> {
       // The gateway routes on the path, so the name must already be a plain path segment.
-      const response = await fetch(new URL(`a2a/${peer}`, input.gateway), {
+      const response = await fetch(peerUrl(input.gateway, peer), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

@@ -1,11 +1,20 @@
 import type { AgentSkill } from "@a2a-js/sdk";
 import { RequestMalformedError } from "@a2a-js/sdk/errors";
+import { z } from "zod";
 import type { Capability } from "../contract.js";
-import { httpOriginOf } from "../origin.js";
+import { httpOriginOf, isHttpOrigin, originHint } from "../origin.js";
 import { createPeerClient, type PeerClient } from "./client.js";
 
 /** Discovery budget per peer. A slow peer must not hold the listener open. */
 const DISCOVERY_TIMEOUT_MS = 5_000;
+
+/**
+ * The path LiteLLM routes a peer on, relative to the gateway origin. Issue #9 and the Sisyphus
+ * docs both name `/a2a/<agent>`; sisyphus itself is out of scope, so this is the assumed shape.
+ * shortcut: assumes the gateway mounts A2A at the origin root, so a subpath-mounted gateway loses
+ * its prefix. Upgrade when a deployment needs one.
+ */
+const A2A_PATH = "a2a";
 
 /** The A2A extension a caller names to delegate. Announced on the card, enforced by `metadata`. */
 export const DELEGATE_EXTENSION = {
@@ -16,10 +25,33 @@ export const DELEGATE_EXTENSION = {
   params: undefined,
 } as const;
 
-export interface PeersConfig {
-  readonly allow: readonly string[];
-  readonly gatewayBaseUrl?: string | undefined;
-}
+/**
+ * The `peers` config block. The allow list is required and non-empty, so a config that enables
+ * peers with nothing to call fails at parse time with a readable message.
+ *
+ * A peer name becomes a URL path segment at the gateway and a skill id on the card, so its shape is
+ * checked here rather than discovered later as a 404. `gatewayBaseUrl` overrides the LiteLLM
+ * origin, and the refinement requires a bare origin so no path can reach a peer URL.
+ */
+export const peersBlock = z
+  .object({
+    allow: z
+      .array(
+        z
+          .string()
+          .regex(/^[a-z0-9-]+$/, {
+            error:
+              "must contain only lowercase letters, digits, and hyphens, because a peer name becomes a URL path segment.",
+          })
+          .min(1),
+      )
+      .min(1, { error: "must name at least one peer." }),
+    gatewayBaseUrl: z.string().refine(isHttpOrigin, { error: originHint }).optional(),
+  })
+  .strict();
+
+/** The parsed `peers` block, so the schema and the type cannot drift apart. */
+export type PeersConfig = z.infer<typeof peersBlock>;
 
 /** What the peers capability resolves at boot, before any request is made. */
 export interface PeersCapability extends Capability {
@@ -44,7 +76,15 @@ export interface PeerInfo {
   readonly skills: readonly string[];
 }
 
-/** The gateway origin: `gatewayBaseUrl` when set, otherwise the LiteLLM origin without its path. */
+/** The absolute URL the gateway serves one peer at. */
+export function peerUrl(gateway: URL, peer: string, suffix = ""): URL {
+  return new URL(`${A2A_PATH}/${peer}${suffix}`, gateway);
+}
+
+/**
+ * The gateway origin. `gatewayBaseUrl` is already an origin: the config schema rejects any value
+ * carrying a path, query, or fragment, so nothing here has to strip one.
+ */
 function resolveGateway(input: {
   readonly gatewayBaseUrl?: string | undefined;
   readonly baseUrl: string;
@@ -86,20 +126,20 @@ export function createPeersCapability(input: PeersFactoryContext): PeersCapabili
   };
 }
 
+/** True when a composed capability is the peers one. The only producer of `PeersCapability`. */
+export function isPeersCapability(capability: Capability): capability is PeersCapability {
+  return capability.id === "peers";
+}
+
 /**
- * Answer a `SendMessage` whose `metadata.delegate` names a peer, or explain why it cannot be
- * forwarded. One request, one error: a peer outside the allow list is never retried and never
- * reached directly.
+ * Forward one message to an allowlisted peer, or explain why it cannot be. One request, one error:
+ * a peer outside the allow list is never retried and never reached directly.
  */
 export async function delegateText(
   peers: PeersCapability,
-  metadata: Record<string, unknown> | undefined,
+  peer: string,
   text: string,
 ): Promise<string> {
-  const peer = metadata?.delegate;
-  if (typeof peer !== "string" || !peer) {
-    throw new RequestMalformedError("Set metadata.delegate to the name of an allowed peer.");
-  }
   if (!peers.isAllowed(peer)) {
     throw new RequestMalformedError(
       `Peer '${peer}' is not in capabilities.peers.allow. Add it to the config to delegate to it.`,
@@ -152,7 +192,7 @@ async function fetchPeerCard(
   name: string,
 ): Promise<{ description?: string; skills?: AgentSkill[] } | undefined> {
   try {
-    const response = await fetch(new URL(`a2a/${name}/.well-known/agent-card.json`, gateway), {
+    const response = await fetch(peerUrl(gateway, name, "/.well-known/agent-card.json"), {
       headers: { Authorization: `Bearer ${apiKey}`, "A2A-Version": "1.0" },
       signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
     });

@@ -7,6 +7,7 @@ import { type Composition, compose } from "./capabilities/compose.js";
 import {
   delegateSkills,
   delegateText,
+  isPeersCapability,
   type PeersCapability,
 } from "./capabilities/peers/directory.js";
 import { configPath, loadConfig } from "./config/load.js";
@@ -43,11 +44,16 @@ export async function bootstrap(argv: string[]): Promise<void> {
     () => buildAgentCard({ config, composition: served }),
     (card) =>
       createTextMessageHandler(card, async (text, message) => {
-        if (peers) return await delegateText(peers, message.metadata, text);
-        if (message.metadata?.delegate !== undefined) {
+        const delegate = message.metadata?.delegate;
+        // Delegation is opt-in per message: a colonist that may delegate still answers its own
+        // prompts. Only a message that names a peer is forwarded.
+        if (delegate !== undefined && !peers) {
           throw new RequestMalformedError(
             "Delegation needs capabilities.peers, which this config does not enable.",
           );
+        }
+        if (peers && typeof delegate === "string") {
+          return await delegateText(peers, delegate, text);
         }
         try {
           if (telemetry) {
@@ -83,8 +89,8 @@ export async function bootstrap(argv: string[]): Promise<void> {
  * free of network calls; discovery belongs to the caller, below.
  */
 function peersCapability(composition: Composition): PeersCapability | undefined {
-  const peers = composition.enabled.find(({ id }) => id === "peers")?.capability;
-  return peers as PeersCapability | undefined;
+  const capability = composition.enabled.find(({ id }) => id === "peers")?.capability;
+  return capability && isPeersCapability(capability) ? capability : undefined;
 }
 
 /**
