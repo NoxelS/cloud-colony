@@ -146,7 +146,14 @@ try {
   });
   const exited = once(child, "exit");
   const lines = createInterface({ input: child.stdout });
-  const deadline = setTimeout(() => child.kill("SIGKILL"), 8_000);
+  // The run boots the agent, serves both greetings, and exits on SIGTERM. Under qemu that costs
+  // more than the native default, so scripts/container-check.mjs raises the budget per platform.
+  const deadlineMs = Number(process.env.COLONIST_SMOKE_DEADLINE_MS) || 8_000;
+  let deadlineExpired = false;
+  const deadline = setTimeout(() => {
+    deadlineExpired = true;
+    child.kill("SIGKILL");
+  }, deadlineMs);
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (chunk) => {
     stderr += chunk;
@@ -270,7 +277,13 @@ try {
       }
     }
     child.kill("SIGTERM");
-    assert.deepEqual(await exited, [0, null]);
+    assert.deepEqual(
+      await exited,
+      [0, null],
+      deadlineExpired
+        ? `Agent did not exit on SIGTERM within the ${deadlineMs} ms smoke deadline`
+        : undefined,
+    );
     assert.ok(!stderr.includes(apiKey), "Errors must not print credentials");
   } finally {
     clearTimeout(deadline);
