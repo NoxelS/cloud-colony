@@ -1,13 +1,9 @@
 import type { AgentCapabilities, AgentSkill } from "@a2a-js/sdk";
 import type { z } from "zod";
-import { mcpBlock } from "../capabilities/mcp/index.js";
-import { memoryBlock } from "../capabilities/memory/index.js";
-import {
-  createPeersCapability,
-  DELEGATE_EXTENSION,
-  peersBlock,
-} from "../capabilities/peers/directory.js";
-import { toolsBlock } from "../capabilities/tools/index.js";
+import { mcpBlock } from "./mcp/index.js";
+import { memoryBlock } from "./memory/index.js";
+import { createPeersCapability, DELEGATE_EXTENSION, peersBlock } from "./peers/directory.js";
+import { toolsBlock } from "./tools/index.js";
 
 export type CapabilityId = "memory" | "tools" | "mcp" | "peers";
 

@@ -7,8 +7,8 @@ config; the image contains none of it.
 | Layer                       | One line                                                                                     |
 | --------------------------- | -------------------------------------------------------------------------------------------- |
 | `src/runtime/`              | Shared runtime: config, capability composition, A2A server, LLM client, telemetry, and boot. |
-| `src/runtime/capabilities/` | Per-capability modules, starting with `peers`; enabling an unimplemented id fails closed.    |
-| `src/runtime/utils/`        | The capability contract, config schema, composition, and shared helpers.                     |
+| `src/runtime/capabilities/` | The capability contract, config schema, composition, and modules starting with `peers`.      |
+| `src/runtime/utils/`        | Shared helpers that are not capability-specific, such as HTTP(S) origin validation.          |
 | `src/agents/colonist/`      | The thin entrypoint that calls `bootstrap()`, and the single Dockerfile.                     |
 
 ## Install and run

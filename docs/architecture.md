@@ -13,8 +13,8 @@ Agent-agnostic code:
 | Path            | Responsibility                                                                                                       |
 | --------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `config/`       | Read the YAML, interpolate `${VAR}`, apply the environment override, validate against the `cloud-colony/v1` schema.  |
-| `capabilities/` | Per-capability modules. `peers/` ships today; `memory/`, `mcp/`, and `tools/` arrive as they are implemented.        |
-| `utils/`        | The capability contract and registry, the config schema derived from it, composition, and shared URL helpers.        |
+| `capabilities/` | The capability contract and registry, the config schema derived from it, composition, and the capability modules.    |
+| `utils/`        | Shared helpers that are not capability-specific, such as HTTP(S) origin validation.                                  |
 | `a2a/`          | Build the agent card, translate A2A requests, run the JSON-RPC server, serve the card and the health probes.         |
 | `llm/`          | Build the LiteLLM model from `model.id`/`model.name` and run one pi-durable conversation per request.                |
 | `telemetry/`    | Export spans to Lens over OTLP when tracing is configured.                                                           |
@@ -28,9 +28,10 @@ never knows a capability's internals. `peers/` is the only implemented module. `
 and `tools/` are scaffold modules that export only their empty config block, so enabling one fails
 closed until a factory is registered.
 
-The shared plumbing lives in `src/runtime/utils/`: `contract.ts` is the registry, `schema.ts`
-derives the config vocabulary from it, `compose.ts` enables what the config names, and `origin.ts`
-validates HTTP(S) origins. [capabilities](capabilities.md) is the authoring guide.
+The contract itself lives here: `contract.ts` is the registry, `schema.ts` derives the config
+vocabulary from it, and `compose.ts` enables what the config names. `origin.ts` lives in
+`src/runtime/utils/` because both the config schema and the peers capability use it.
+[capabilities](capabilities.md) is the authoring guide.
 
 ### `src/agents/colonist/` — the entrypoint
 

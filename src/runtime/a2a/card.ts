@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import type { AgentCapabilities, AgentCard } from "@a2a-js/sdk";
+import type { Composition } from "../capabilities/compose.js";
+import type { CapabilityContributions } from "../capabilities/contract.js";
 import type { ColonistConfig } from "../config/load.js";
-import type { Composition } from "../utils/compose.js";
-import type { CapabilityContributions } from "../utils/contract.js";
 
 // The package.json sits three segments above this module in both trees: <root>/src/runtime/a2a
 // under tsx and <root>/dist/runtime/a2a in the built image. Read once: a missing manifest must

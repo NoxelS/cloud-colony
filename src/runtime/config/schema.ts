@@ -1,6 +1,6 @@
 import { z } from "zod";
+import { capabilitiesSchema, describeCapabilitiesError } from "../capabilities/schema.js";
 import { isHttpOrigin, originHint } from "../utils/origin.js";
-import { capabilitiesSchema, describeCapabilitiesError } from "../utils/schema.js";
 
 export const colonistSchema = z
   .object({

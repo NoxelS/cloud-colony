@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { assertSecretsSet, compose } from "../../src/runtime/capabilities/compose.js";
+import { capabilityIds, describeCapabilityIds } from "../../src/runtime/capabilities/contract.js";
 import {
   type ColonistConfig,
   parseConfig,
   parseConfigDetail,
 } from "../../src/runtime/config/load.js";
-import { assertSecretsSet, compose } from "../../src/runtime/utils/compose.js";
-import { capabilityIds, describeCapabilityIds } from "../../src/runtime/utils/contract.js";
 
 // The test file sits in tests/contract/, so the repository root is three levels up.
 const root = fileURLToPath(new URL("../../", import.meta.url));

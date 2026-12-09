@@ -3,6 +3,7 @@ import { BACKGROUND_CONTEXT, withTelemetry } from "@earendil-works/chord/context
 import { buildAgentCard } from "./a2a/card.js";
 import { createTextMessageHandler, type TextRequest } from "./a2a/executor.js";
 import { startA2aServer } from "./a2a/server.js";
+import { type Composition, compose } from "./capabilities/compose.js";
 import {
   delegateFrom,
   delegateSkills,
@@ -15,7 +16,6 @@ import { readLiteLlmConfig } from "./litellm-config.js";
 import { createTextGenerator, systemInstructions, textPart, userMessage } from "./llm/client.js";
 import { createLiteLlmModel } from "./llm/model.js";
 import { LensOtlpTelemetry } from "./telemetry/lens-otlp.js";
-import { type Composition, compose } from "./utils/compose.js";
 
 export interface MessageReplyDeps {
   readonly peers: PeersCapability | undefined;

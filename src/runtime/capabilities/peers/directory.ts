@@ -1,8 +1,8 @@
 import type { AgentSkill } from "@a2a-js/sdk";
 import { A2AError, RequestMalformedError } from "@a2a-js/sdk/errors";
 import { z } from "zod";
-import type { Capability } from "../../utils/contract.js";
 import { httpOriginOf, isHttpOrigin, originHint } from "../../utils/origin.js";
+import type { Capability } from "../contract.js";
 import { createPeerClient, PEER_NAME, type PeerClient, peerRequest, peerUrl } from "./client.js";
 
 /**
