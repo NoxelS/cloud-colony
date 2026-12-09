@@ -24,9 +24,12 @@ RUN dpkg --purge apt libapt-pkg6.0 \
     && rm -rf /usr/local/lib/node_modules /opt/yarn-* \
     /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
     /usr/local/bin/pnpm /usr/local/bin/pnpx /usr/local/bin/yarn /usr/local/bin/yarnpkg
+# OpenShell's Docker driver requires the workload's working directory to be writable by the
+# sandbox user. /app stays root-owned and read-only; /sandbox is the only writable image path.
+RUN mkdir -p /sandbox && chown 1000:1000 /sandbox
 ENV NODE_ENV=production
-WORKDIR /app
 USER 1000:1000
+WORKDIR /sandbox
 
 FROM agent-base AS runtime
 ARG VCS_REF=unknown
@@ -34,9 +37,9 @@ LABEL org.opencontainers.image.title="cloud-colony colonist" \
     org.opencontainers.image.description="Config-driven A2A colonist runtime using pi-durable and LiteLLM" \
     org.opencontainers.image.source="https://github.com/NoxelS/cloud-colony" \
     org.opencontainers.image.revision="${VCS_REF}"
-COPY --from=build /app/dist/runtime ./dist/runtime
-COPY --from=build /app/dist/agents/colonist ./dist/agents/colonist
-COPY --from=build /app/node_modules ./node_modules
-COPY package.json ./package.json
+COPY --from=build /app/dist/runtime /app/dist/runtime
+COPY --from=build /app/dist/agents/colonist /app/dist/agents/colonist
+COPY --from=build /app/node_modules /app/node_modules
+COPY --from=build /app/package.json /app/package.json
 EXPOSE 8080
-CMD ["node", "dist/agents/colonist/index.js"]
+CMD ["/usr/local/bin/node", "/app/dist/agents/colonist/index.js"]

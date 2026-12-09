@@ -1,7 +1,8 @@
 # Configuration
 
 One YAML document describes one colonist. The image never contains a config; the process reads a
-file named by `--config <path>` or `COLONIST_CONFIG`. The reference file is
+file named by `--config <path>` or `COLONIST_CONFIG`, or the base64-encoded value in
+`COLONIST_CONFIG_B64` when it runs in a sandbox. The reference file is
 [`configs/colonist.yaml`](../configs/colonist.yaml).
 
 ```yaml
@@ -105,16 +106,20 @@ prompt:
   refreshSeconds: 300
 ```
 
-| Field            | Required | Rules                                                                                                                                   |
-| ---------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `file`           | one of   | Path to the operator overlay. A relative path resolves against the config file's directory.                                             |
-| `url`            | one of   | HTTP(S) URL of the overlay. No credentials in the URL and no fragment. `file:` and `data:` are rejected.                                |
-| `format`         | no       | `text` (default) reads the body; `langfuse` parses the Langfuse text-prompt JSON and rejects chat prompts. Only valid with `url`.       |
-| `basicAuth`      | no       | `username` and `password`, sent as `Authorization: Basic ...`. Langfuse uses the public key as username and the secret key as password. |
-| `headers`        | no       | Extra request headers for bearer or custom auth. Cannot combine an explicit `Authorization` header with `basicAuth`.                    |
-| `timeoutMs`      | no       | URL request timeout. Defaults to 5000; the cap is 30000.                                                                                |
-| `maxBytes`       | no       | Raw byte limit before decoding. Defaults to 32768; the hard cap is 65536.                                                               |
-| `refreshSeconds` | no       | Re-read interval. `0` or absent takes one boot-time snapshot. A positive value re-reads periodically and keeps the last good overlay.   |
+- `file` (one of): path to the operator overlay. A relative path resolves against the config file's
+  directory; it is unsupported with `COLONIST_CONFIG_B64`.
+- `url` (one of): HTTP(S) URL of the overlay. No credentials in the URL and no fragment. `file:` and
+  `data:` are rejected.
+- `format` (no): `text` (default) reads the body; `langfuse` parses the Langfuse text-prompt JSON
+  and rejects chat prompts. Only valid with `url`.
+- `basicAuth` (no): `username` and `password`, sent as `Authorization: Basic ...`. Langfuse uses the
+  public key as username and the secret key as password.
+- `headers` (no): extra request headers for bearer or custom auth. Cannot combine an explicit
+  `Authorization` header with `basicAuth`.
+- `timeoutMs` (no): URL request timeout. Defaults to 5000; the cap is 30000.
+- `maxBytes` (no): raw byte limit before decoding. Defaults to 32768; the hard cap is 65536.
+- `refreshSeconds` (no): re-read interval. `0` or absent takes one boot-time snapshot. A positive
+  value re-reads periodically and keeps the last good overlay.
 
 The overlay is appended after the base as a second pi-durable section, so it can add roleplay,
 persona, tasking, tone, and domain instructions. It cannot grant a capability or relax a runtime
@@ -234,6 +239,9 @@ pnpm colonist schema --out schema.json
 
 - `COLONIST_CONFIG` — path to the YAML file when no `--config` is passed. `--config` wins when both
   are present.
+- `COLONIST_CONFIG_B64` — base64-encoded YAML for a sandbox with no file mount. It is read only when
+  neither `--config` nor `COLONIST_CONFIG` is set. The encoded value is limited to 8 KiB, the
+  OpenShell environment-value limit. `prompt.file` is rejected because there is no config directory.
 - `LITELLM_BASE_URL` — always required. The OpenAI-compatible base URL, including `/v1`.
 - `LITELLM_API_KEY` — always required. The colonist's LiteLLM virtual key.
 - `COLONIST_BASE_URL` — optional. Replaces `server.baseUrl`.
@@ -242,6 +250,6 @@ pnpm colonist schema --out schema.json
 - `LITELLM_TRACING_KEY` — tracing. The key for the Lens endpoint; set it together with
   `LENS_OTLP_ENDPOINT`.
 
-`pnpm dev` loads the optional root `.env`; existing environment variables take precedence. `pnpm
-start` and the container read only the environment they are given. See
+`pnpm dev` and `pnpm colonist` load the optional root `.env`; existing environment variables take
+precedence. `pnpm start` and the container read only the environment they are given. See
 [deployment](deployment.md) for how the cluster injects these values.

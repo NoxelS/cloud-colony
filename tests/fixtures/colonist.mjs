@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -9,7 +10,10 @@ import { createInterface } from "node:readline";
 
 const mode = process.argv[2] ?? "success";
 const traced = mode === "trace" || mode === "langfuse" || mode === "litellm";
-const entrypoint = resolve("dist/agents/colonist/index.js");
+// The sandbox image uses /app for code and /sandbox as the writable working directory. The host
+// test runs from the repository root.
+const appRoot = existsSync("/app/dist/agents/colonist/index.js") ? "/app" : process.cwd();
+const entrypoint = resolve(appRoot, "dist/agents/colonist/index.js");
 const agentId = "colonist";
 const apiKey = "smoke-test-key";
 // The fixture writes this id into its config and expects it in the request body. The
@@ -181,14 +185,18 @@ ${advertise ? `  baseUrl: ${advertisedUrl}\n` : ""}${prompt}`;
 
 // The container check bind-mounts the config and sets COLONIST_CONFIG, so the fixture must use
 // it as-is (read-only rootfs, no writable temp dir). On the host, COLONIST_CONFIG is unset and the
-// fixture writes its own config into a temp directory.
+// fixture writes its own config into a temp directory. The inline mode instead passes the config
+// as COLONIST_CONFIG_B64, which is the sandbox delivery path.
 const mountedConfig = process.env.COLONIST_CONFIG;
+const inlineConfig = process.env.COLONIST_CONFIG_B64;
 let directory;
 try {
   const childArgs = [];
   let cwd = process.cwd();
   if (mountedConfig) {
     // Container: use the bind-mounted config; the port comes from that config.
+  } else if (inlineConfig) {
+    // Inline: the fixture's own config is encoded below; skip the temp file.
   } else if (mode === "dotenv") {
     // Host dotenv: write a .env that points COLONIST_CONFIG at a config with an advertised origin,
     // and load it with --env-file so the advertised-origin path is exercised through .env loading.
@@ -231,6 +239,13 @@ try {
     );
     env.COLONIST_CONFIG = configPath;
     expectedOperator = operatorOverlay;
+  } else if (mode === "inline") {
+    // Deliver the config the way a sandbox does: one base64 environment value, no file.
+    env.COLONIST_CONFIG_B64 = Buffer.from(
+      configText({ port: 0, advertise: false }),
+      "utf8",
+    ).toString("base64");
+    env.COLONIST_CONFIG = undefined;
   } else {
     directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
     const configPath = join(directory, "colonist.yaml");
@@ -298,7 +313,7 @@ try {
       rpc(id, "SendMessage", { message: { messageId, role: "ROLE_USER", parts } });
 
     if (mode === "client") {
-      const client = spawn(process.execPath, ["dist/cli/a2a-client.js", origin], {
+      const client = spawn(process.execPath, [resolve(appRoot, "dist/cli/a2a-client.js"), origin], {
         stdio: ["pipe", "pipe", "pipe"],
       });
       const clientClosed = once(client, "close");

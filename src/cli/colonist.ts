@@ -6,6 +6,7 @@ import { type InterpolationRecord, loadConfigDetail } from "../runtime/config/lo
 import { colonistSchema, type PromptConfig } from "../runtime/config/schema.js";
 import { promptEgress, promptUrlLabel } from "../runtime/llm/prompt-http.js";
 import { resolvePromptFile } from "../runtime/llm/prompt-source.js";
+import { runSandboxCommand, sandboxUsage } from "./sandbox/index.js";
 
 const REDACTED = "***";
 
@@ -15,6 +16,7 @@ function usage(): string {
     "  pnpm colonist config check <path>      Validate a colonist YAML config.",
     "  pnpm colonist config explain <path>    Print the resolved config and what it enables.",
     "  pnpm colonist schema [--out <file>]    Print the JSON schema for the colonist config.",
+    "  pnpm colonist sandbox [options]        Create or update an OpenShell sandbox.",
     "",
     "Note: the JSON schema cannot express the server.baseUrl origin refinement",
     "(HTTP/HTTPS origin with no path, query, or fragment); config check enforces it.",
@@ -146,8 +148,16 @@ function printPromptSummary(
   console.log("Prompt: base only.");
 }
 
-function main(argv: string[]): void {
+async function main(argv: string[]): Promise<void> {
   const [command, ...rest] = argv;
+  if (command === "sandbox") {
+    if (rest[0] === "--help" || rest[0] === "-h") {
+      console.log(sandboxUsage());
+      return;
+    }
+    await runSandboxCommand(rest);
+    return;
+  }
   if (command === "config" && (rest[0] === "check" || rest[0] === "explain")) {
     const verb = rest[0];
     const file = requirePath(`config ${verb}`, rest[1]);
@@ -178,11 +188,9 @@ function main(argv: string[]): void {
   throw new Error(`Unknown command: ${command ?? "(none)"}.\n${usage()}`);
 }
 
-try {
-  main(process.argv.slice(2));
-} catch (error) {
+main(process.argv.slice(2)).catch((error: unknown) => {
   // One actionable line and a non-zero exit: an uncaught throw would print a stack trace for a
   // config the operator can read.
   console.error(error instanceof Error ? error.message : "The colonist config could not be read.");
   process.exitCode = 1;
-}
+});

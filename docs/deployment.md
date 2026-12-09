@@ -1,8 +1,10 @@
 # Deployment
 
-This repository ships one image and a Kustomize base. It does not deploy anything and never talks
-to a cluster. [`deploy/README.md`](../deploy/README.md) is the complete consumer guide: every edit,
-every snippet, and the Flux wiring. This page is the shape and the contract behind it.
+This repository ships one image, a Kustomize base, and the OpenShell sandbox setup command. The
+Kustomize base does not deploy anything itself and never talks to a cluster. [sandbox](sandbox.md)
+is the required sandbox deployment path; this page remains the Deployment and rollback contract.
+[`deploy/README.md`](../deploy/README.md) is the complete consumer guide: every edit, every
+snippet, and the Flux wiring. This page is the shape and the contract behind it.
 
 ## What the base contains
 

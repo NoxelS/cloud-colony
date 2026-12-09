@@ -12,7 +12,7 @@ import {
   isPeersCapability,
   type PeersCapability,
 } from "./capabilities/peers/directory.js";
-import { configPath, loadConfig } from "./config/load.js";
+import { configSourceLabel, loadConfigSource, resolveConfigSource } from "./config/load.js";
 import { readLiteLlmConfig } from "./litellm-config.js";
 import { createTextGenerator } from "./llm/client.js";
 import { createLiteLlmModel } from "./llm/model.js";
@@ -52,8 +52,20 @@ export function createMessageReply(
 }
 
 export async function bootstrap(argv: string[]): Promise<void> {
-  const file = configPath(argv, process.env);
-  const config = loadConfig(file);
+  const source = resolveConfigSource(argv, process.env);
+  if (!source) {
+    throw new Error(
+      "No colonist config found. Set COLONIST_CONFIG to the YAML path, set COLONIST_CONFIG_B64 to the base64-encoded YAML, or pass --config <path>, for example configs/colonist.yaml.",
+    );
+  }
+  const config = loadConfigSource(source).config;
+  // A file prompt resolves against the config's directory. Inline config has no directory, so
+  // fail instead of resolving against the process working directory, which differs per driver.
+  if (config.prompt?.file !== undefined && source.kind === "inline") {
+    throw new Error(
+      "prompt.file needs a config file, but COLONIST_CONFIG_B64 provides none. Use prompt.url or prompt.litellm, or set COLONIST_CONFIG to a mounted file.",
+    );
+  }
   // Compose before anything listens: a bad capability must never serve a card advertising it.
   const composition = compose(config.capabilities, { env: process.env, config });
   const { baseUrl, apiKey } = readLiteLlmConfig(process.env);
@@ -80,7 +92,11 @@ export async function bootstrap(argv: string[]): Promise<void> {
     })),
   });
   const promptSource = config.prompt
-    ? createPromptSource({ configFile: file, prompt: config.prompt, env: process.env })
+    ? createPromptSource({
+        configFile: configSourceLabel(source),
+        prompt: config.prompt,
+        env: process.env,
+      })
     : undefined;
   const prompts = new PromptStore(basePrompt, promptSource, {
     refreshSeconds: config.prompt?.refreshSeconds ?? 0,
@@ -137,8 +153,8 @@ export async function bootstrap(argv: string[]): Promise<void> {
   process.once("SIGTERM", stopPrompts);
   process.once("SIGINT", stopPrompts);
   const snapshot = prompts.snapshot();
-  const source = promptSource ? `${snapshot.source} ${promptSource.label}` : "base only";
-  console.log(`Prompt: ${source} (sha256 ${snapshot.digest.slice(0, 12)})`);
+  const promptLabel = promptSource ? `${snapshot.source} ${promptSource.label}` : "base only";
+  console.log(`Prompt: ${promptLabel} (sha256 ${snapshot.digest.slice(0, 12)})`);
 }
 
 /**

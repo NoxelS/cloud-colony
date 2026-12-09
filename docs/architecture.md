@@ -45,9 +45,11 @@ terminal client for a running colonist.
 ## Boot sequence
 
 The order is deliberate: nothing listens until the process knows what it can do.
-1. **Load.** Resolve the config path from `--config <path>` or `COLONIST_CONFIG`. Read and parse the
-   YAML, interpolate `${VAR}` references, and apply `COLONIST_BASE_URL` over `server.baseUrl`.
-   A missing file, a YAML error, or a referenced variable that is not set stops here.
+1. **Load.** Resolve the config from `--config <path>`, `COLONIST_CONFIG`, or the inline
+   `COLONIST_CONFIG_B64` (base64, for sandboxes without a file mount). Read and parse the YAML,
+   interpolate `${VAR}` references, and apply `COLONIST_BASE_URL` over `server.baseUrl`. A missing
+   file, an invalid or oversize inline value, a YAML error, or a referenced variable that is not set
+   stops here.
 2. **Validate.** Parse the document against the strict `cloud-colony/v1` schema. Unknown keys are
    errors, so a typo cannot be silently ignored. The error names the field path.
 3. **Compose.** Walk the enabled capabilities in the fixed order `memory`, `tools`, `mcp`, `peers`,
@@ -122,14 +124,16 @@ the actual input, and the source plus SHA-256 digest; it never records prompt co
 
 ## The boundary with a cluster
 
-This repository produces an image and a Kustomize base. It never talks to a cluster.
+This repository produces an image, a Kustomize base, and the sandbox setup command. The command
+talks to an OpenShell gateway, not to a Kubernetes API server.
 
 | This repository owns                                    | The consumer's cluster repository owns                                 |
 | ------------------------------------------------------- | ---------------------------------------------------------------------- |
 | The runtime, the capability contract, and the image     | The namespace, the Flux `Kustomization`, and the image digest bump     |
 | The reference config shape and `config check`/`explain` | The mounted ConfigMap content, including `server.baseUrl`              |
 | The Kustomize base: Deployment, Service, Cilium policy  | The SOPS-encrypted Secret and its keys                                 |
+| The sandbox setup command and its policy/profile shapes | The OpenShell gateway, its storage, and the exposed gateway URL        |
 | The LiteLLM gateway contract the colonist relies on     | The matching LiteLLM `agent_card_params` entry and reciprocal policies |
 
-[deployment](deployment.md) describes each hand-off and [deploy/README](../deploy/README.md) has the
-edits in full.
+[deployment](deployment.md) describes each hand-off, [sandbox](sandbox.md) describes the OpenShell
+path, and [deploy/README](../deploy/README.md) has the edits in full.

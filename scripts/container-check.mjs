@@ -91,6 +91,13 @@ const version = docker([...runArgs, "--read-only", values.tag, "node", "--versio
   timeout: 30_000,
 });
 assert.equal(version, `v${nodeVersion}\n`, "Container must run the pinned Node version");
+// OpenShell's Docker driver requires the image working directory to be writable by the sandbox
+// user. /app must stay root-owned so the workload cannot rewrite its own code.
+const workdir = docker([...runArgs, values.tag, "node", "-p", "process.cwd()"], {
+  capture: true,
+  timeout: 30_000,
+});
+assert.equal(workdir, "/sandbox\n", "The image working directory must be /sandbox");
 docker(
   [
     ...runArgs,
@@ -99,10 +106,11 @@ docker(
     "-e",
     `const assert = require("node:assert/strict");
      const { accessSync, constants } = require("node:fs");
-     for (const path of [".", "package.json", "dist", "node_modules"]) {
+     for (const path of ["/app/package.json", "/app/dist", "/app/node_modules"]) {
        accessSync(path, constants.R_OK);
        assert.throws(() => accessSync(path, constants.W_OK), { code: "EACCES" }, path);
-     }`,
+     }
+     accessSync("/sandbox", constants.W_OK);`,
   ],
   { capture: true, timeout: 30_000 },
 );
@@ -124,6 +132,25 @@ docker(
     ...runArgs,
     "--read-only",
     ...configArgs,
+    "--mount",
+    `type=bind,src=${fixture},dst=/smoke-test.mjs,readonly`,
+    "--env",
+    `COLONIST_SMOKE_DEADLINE_MS=${smokeDeadlineMs}`,
+    values.tag,
+    "node",
+    "/smoke-test.mjs",
+  ],
+  { capture: true, timeout: smokeDeadlineMs + 30_000 },
+);
+// The sandbox path has no ConfigMap mount: the config arrives as one base64 environment value.
+// Run the same smoke test with no config file to prove that path inside the image.
+const inlineConfig = readFileSync(config).toString("base64");
+docker(
+  [
+    ...runArgs,
+    "--read-only",
+    "--env",
+    `COLONIST_CONFIG_B64=${inlineConfig}`,
     "--mount",
     `type=bind,src=${fixture},dst=/smoke-test.mjs,readonly`,
     "--env",

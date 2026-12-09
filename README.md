@@ -37,7 +37,8 @@ pnpm colonist config explain configs/colonist.yaml
 ```
 
 `explain` prints the resolved config (environment-derived values masked), the enabled capabilities,
-the required secret names, and the required egress.
+the required secret names, and the required egress. Like `pnpm dev`, `pnpm colonist` loads the
+optional root `.env`.
 
 ## Discover and call it
 
@@ -64,6 +65,17 @@ readiness, and opens an interactive A2A client. Set `LITELLM_BASE_URL` to an end
 Docker (`host.docker.internal` replaces `localhost`). Override `A2A_PORT`, `ENV_FILE`, or `CONFIG`
 to change the defaults.
 
+## OpenShell sandbox
+
+```sh
+pnpm colonist sandbox --config configs/colonist.yaml
+```
+
+This creates or converges one OpenShell sandbox from the config, policy, profiles, and secret
+environment, and prints its A2A origin. `LITELLM_API_KEY` is supplied to the sandbox as a
+placeholder and substituted at egress, never passed into the sandbox. See
+[sandbox](docs/sandbox.md) for the boundary, defaults, credential brokering, ingress, and limits.
+
 ## Checks
 
 ```sh
@@ -71,6 +83,7 @@ pnpm check           # lint, typecheck, tests, documentation links; no Docker
 pnpm check:infra     # workflows and the colonist Dockerfile; Docker
 pnpm check:deploy    # deploy/kustomize manifests and render; Docker
 pnpm check:container # build and smoke-test the image; Docker
+pnpm check:sandbox   # live OpenShell + LiteLLM smoke test; opt-in
 ```
 
 `pnpm check` also runs `pnpm colonist config check configs/colonist.yaml` in CI.
@@ -82,4 +95,5 @@ pnpm check:container # build and smoke-test the image; Docker
 - [Configuration](docs/config.md)
 - [Capabilities](docs/capabilities.md)
 - [Deployment](docs/deployment.md)
+- [Sandbox](docs/sandbox.md)
 - [Contributing](CONTRIBUTING.md)

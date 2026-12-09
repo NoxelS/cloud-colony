@@ -2,7 +2,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { parseConfig, resolveConfigPath } from "../src/runtime/config/load.js";
+import {
+  decodeInlineConfig,
+  loadConfigSource,
+  MAX_INLINE_CONFIG_B64_BYTES,
+  parseConfig,
+  resolveConfigPath,
+  resolveConfigSource,
+} from "../src/runtime/config/load.js";
 
 let directory: string;
 
@@ -126,6 +133,51 @@ it("resolves the config path from --config or COLONIST_CONFIG", () => {
   );
   expect(resolveConfigPath([], { COLONIST_CONFIG: "from-env.yaml" })).toBe("from-env.yaml");
   expect(resolveConfigPath([], {})).toBeUndefined();
+});
+
+it("prefers a config file over the inline variable", () => {
+  const source = resolveConfigSource([], {
+    COLONIST_CONFIG: "from-env.yaml",
+    COLONIST_CONFIG_B64: "Zm9v",
+  });
+  expect(source).toEqual({ kind: "file", path: `${process.cwd()}/from-env.yaml` });
+});
+
+it("falls back to COLONIST_CONFIG_B64", () => {
+  expect(resolveConfigSource([], { COLONIST_CONFIG_B64: " Zm9v " })).toEqual({
+    kind: "inline",
+    source: "Zm9v",
+  });
+});
+
+it("parses an inline config from base64", () => {
+  const encoded = Buffer.from(valid, "utf8").toString("base64");
+  const source = resolveConfigSource([], { COLONIST_CONFIG_B64: encoded });
+  if (!source) throw new Error("expected an inline source");
+  const { config } = loadConfigSource(source, {});
+  expect(config.metadata.id).toBe("my-colonist");
+  expect(config.server.port).toBe(8080);
+});
+
+it.each([
+  ["not base64", "not base64!", /not valid base64/u],
+  ["a truncated group", "Zm9vY", /not valid base64/u],
+  ["non-UTF-8 bytes", Buffer.from([0xff, 0xfe]).toString("base64"), /does not decode to UTF-8/u],
+  ["an empty document", Buffer.from(" \n", "utf8").toString("base64"), /empty document/u],
+])("rejects inline config with %s", (_name, encoded, message) => {
+  expect(() => decodeInlineConfig(encoded)).toThrow(message);
+});
+
+it("rejects an inline config over the OpenShell environment limit", () => {
+  const encoded = "A".repeat(MAX_INLINE_CONFIG_B64_BYTES + 4);
+  expect(() => decodeInlineConfig(encoded)).toThrow(/limits one environment value to 8192 bytes/u);
+});
+
+it("names COLONIST_CONFIG_B64 in an inline parse error", () => {
+  const encoded = Buffer.from(valid.replace("port: 8080", "port: abc"), "utf8").toString("base64");
+  const source = resolveConfigSource([], { COLONIST_CONFIG_B64: encoded });
+  if (!source) throw new Error("expected an inline source");
+  expect(() => loadConfigSource(source, {})).toThrow(/COLONIST_CONFIG_B64: server\.port/u);
 });
 
 it("rejects an unknown capability id and lists the valid ones", () => {
