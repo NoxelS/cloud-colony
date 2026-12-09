@@ -74,7 +74,7 @@ it("composes nothing when no capability is enabled", () => {
 });
 
 it("fails closed for every id this image declares without a factory", () => {
-  for (const id of capabilityIds.filter((id) => id !== "peers")) {
+  for (const id of capabilityIds.filter((id) => id !== "peers" && id !== "tools")) {
     const config = parse(`${base}capabilities:\n  ${id}: {}\n`);
     expect(() => compose(config.capabilities, { env: {}, config })).toThrow(
       new RegExp(`capability '${id}' is not implemented in this image\\.`),
@@ -107,14 +107,6 @@ it("names the LiteLLM secret peers require before it composes", () => {
   const config = parse(`${base}capabilities:\n  peers:\n    allow: [hello-world]\n`);
   expect(() => compose(config.capabilities, { env: {}, config })).toThrow(
     /capability 'peers' requires 'LITELLM_API_KEY'\./u,
-  );
-});
-
-it("reports the unimplemented capability before any secret it might declare", () => {
-  // Exporting a key cannot make an unimplemented capability work, so that is the message.
-  const config = parse(`${base}capabilities:\n  tools: {}\n`);
-  expect(() => compose(config.capabilities, { env: { TOOLS_API_KEY: "set" }, config })).toThrow(
-    /capability 'tools' is not implemented in this image\./u,
   );
 });
 
@@ -222,4 +214,18 @@ it("fails closed when explain meets an unimplemented capability", () => {
   expect(result.status).not.toBe(0);
   expect(result.stdout).toBe("");
   expect(result.stderr).toContain("capability 'mcp' is not implemented in this image.");
+});
+
+it("enables only configured pi tools", () => {
+  const config = parse(`${base}capabilities:\n  tools:\n    allow: [read, bash]\n`);
+  const composition = compose(config.capabilities, { env: {}, config });
+  expect(composition.enabled[0]?.capability).toMatchObject({
+    id: "tools",
+    allow: ["read", "bash"],
+  });
+});
+
+it("rejects unknown and duplicate tools", () => {
+  expect(() => parse(`${base}capabilities:\n  tools:\n    allow: [read, unknown]\n`)).toThrow();
+  expect(() => parse(`${base}capabilities:\n  tools:\n    allow: [read, read]\n`)).toThrow();
 });

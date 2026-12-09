@@ -19,6 +19,7 @@ export interface ColonyPromptInput {
   readonly id: string;
   readonly description: string;
   readonly capabilities: readonly PromptCapability[];
+  readonly tools?: readonly string[];
 }
 
 /** An operator overlay loaded from a source, before it is placed in a snapshot. */
@@ -61,7 +62,7 @@ You are the colonist \`${input.id}\`. ${input.description}
 
 ## Capabilities
 
-${capabilities}
+${capabilities}${input.tools?.length ? `\n\nAvailable tools: ${input.tools.join(", ")}` : ""}
 
 ## Runtime rules
 

@@ -12,6 +12,7 @@ import {
   isPeersCapability,
   type PeersCapability,
 } from "./capabilities/peers/directory.js";
+import { isToolsCapability } from "./capabilities/tools/index.js";
 import { configSourceLabel, loadConfigSource, resolveConfigSource } from "./config/load.js";
 import { readLiteLlmConfig } from "./litellm-config.js";
 import { createTextGenerator } from "./llm/client.js";
@@ -83,9 +84,12 @@ export async function bootstrap(argv: string[]): Promise<void> {
 
   // The base prompt names only what the composition enabled, so it is built after compose. The
   // optional overlay is loaded before anything listens: an unreadable prompt must not serve a card.
+  const tools = composition.enabled.find(({ id }) => id === "tools")?.capability;
+  const selectedTools = tools && isToolsCapability(tools) ? tools.tools : [];
   const basePrompt = buildColonyPrompt({
     id: config.metadata.id,
     description: config.metadata.description,
+    tools: selectedTools.map(({ name }) => name),
     capabilities: composition.enabled.map(({ id }) => ({
       id,
       description: capabilityManifest(id).description,
@@ -109,7 +113,7 @@ export async function bootstrap(argv: string[]): Promise<void> {
     config.model.id,
     config.model.name ?? config.model.id,
   );
-  const generate = createTextGenerator(models, model, prompts);
+  const generate = createTextGenerator(models, model, prompts, selectedTools);
 
   // Discovery runs before the listener opens: the card must already name the peers that answered.
   const served = await withPeerSkills(composition, peers);

@@ -3,7 +3,7 @@ import type { z } from "zod";
 import { mcpBlock } from "./mcp/index.js";
 import { memoryBlock } from "./memory/index.js";
 import { createPeersCapability, DELEGATE_EXTENSION, peersBlock } from "./peers/directory.js";
-import { toolsBlock } from "./tools/index.js";
+import { createToolsCapability, toolsBlock } from "./tools/index.js";
 
 export type CapabilityId = "memory" | "tools" | "mcp" | "peers";
 
@@ -63,7 +63,7 @@ export interface CapabilityEntry {
 }
 
 /**
- * The four ids this image knows. `memory`, `tools`, and `mcp` are declared so the config
+ * The four ids this image knows. `memory` and `mcp` are declared so the config
  * vocabulary is complete and an operator gets the declared reason instead of a parse error, but
  * they ship without a factory: enabling one fails closed rather than silently no-opping. Their
  * modules hold the empty block schema until the implementation lands.
@@ -79,9 +79,10 @@ const entries: Record<CapabilityId, CapabilityEntry> = {
   tools: {
     manifest: {
       id: "tools",
-      description: "Tool calling. Arrives in a later milestone.",
+      description: "Use the configured Pi tools.",
       configSchema: toolsBlock,
     },
+    factory: ({ config }) => createToolsCapability(toolsBlock.parse(config.capability)),
   },
   mcp: {
     manifest: {
