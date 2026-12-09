@@ -4,10 +4,12 @@ A capability is one optional power a colonist can enable in config: peer delegat
 tool calling, and MCP later. Each capability owns its config schema, its secrets, its egress, its
 card contributions, and its implementation. The runtime only knows the contract.
 
-The contract lives in [`src/runtime/capabilities/contract.ts`](../src/runtime/capabilities/contract.ts).
+The contract lives in
+[`src/runtime/capabilities/contract.ts`](../src/runtime/capabilities/contract.ts).
 `src/runtime/capabilities/schema.ts` derives the config vocabulary from it and
-`src/runtime/capabilities/compose.ts` enables what the config names. Peer delegation is
-implemented in `src/runtime/capabilities/peers/`.
+`src/runtime/capabilities/compose.ts` enables what the config names. Capability implementations
+live under `src/runtime/capabilities/<id>/`; peer delegation is in
+`src/runtime/capabilities/peers/`.
 
 ## The four ids
 
@@ -19,7 +21,9 @@ implemented in `src/runtime/capabilities/peers/`.
 | `mcp`    | no      | must be `{}`              | None. Enabling it fails at boot.                                                |
 
 `memory`, `tools`, and `mcp` are the pattern for an unimplemented capability: the id is known, the
-config schema is declared, and the entry has no factory. Enabling one composes nothing and throws
+config schema is declared, and the entry has no factory. Each has a module under
+`src/runtime/capabilities/<id>/` that exports only the empty block schema; add the factory there
+when the implementation lands. Enabling one composes nothing and throws
 `capability '<id>' is not implemented in this image.` before the listener binds. Do not register a
 no-op factory to quiet that error; a capability the process does not perform must not appear to
 work.
@@ -45,8 +49,8 @@ work.
    ```
 
 2. **Register the id.** Add the literal to `CapabilityId` and to `capabilityIds` in
-   `contract.ts`. `capabilityIds` is the single source of the config vocabulary and the composition
-   order; a new id becomes a valid config key automatically.
+   `src/runtime/capabilities/contract.ts`. `capabilityIds` is the single source of the config
+   vocabulary and the composition order; a new id becomes a valid config key automatically.
 
 3. **Register the entry.** Add it to `entries` in the same file, with a manifest and a factory:
 

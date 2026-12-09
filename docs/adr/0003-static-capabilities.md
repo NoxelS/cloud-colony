@@ -16,7 +16,7 @@ are needed for in-repo capabilities that ship in the same image.
 
 ## Decision
 
-Capabilities are a closed set in code. `contract.ts` declares the `CapabilityId` union and the
+Capabilities are a closed set in code. `src/runtime/capabilities/contract.ts` declares the `CapabilityId` union and the
 `capabilityIds` list, and holds a literal `entries` record mapping each id to a manifest and an
 optional factory. The config schema, the composition order, and the card contributions all derive
 from that record.

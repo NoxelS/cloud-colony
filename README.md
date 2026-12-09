@@ -4,11 +4,12 @@ A colonist: a self-hosted agent that serves an Agent2Agent (A2A) 1.0 endpoint an
 through pi-durable and LiteLLM. Identity, model, port, and capabilities come from a mounted YAML
 config; the image contains none of it.
 
-| Layer                       | One line                                                                                                      |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `src/runtime/`              | Shared runtime: config, capability composition, A2A server, LLM client, telemetry, and boot.                  |
-| `src/runtime/capabilities/` | The static capability contract and the shipped `peers` capability; enabling an unimplemented id fails closed. |
-| `src/agents/colonist/`      | The thin entrypoint that calls `bootstrap()`, and the single Dockerfile.                                      |
+| Layer                       | One line                                                                                     |
+| --------------------------- | -------------------------------------------------------------------------------------------- |
+| `src/runtime/`              | Shared runtime: config, capability composition, A2A server, LLM client, telemetry, and boot. |
+| `src/runtime/capabilities/` | The capability contract, config schema, composition, and modules starting with `peers`.      |
+| `src/runtime/utils/`        | Shared helpers that are not capability-specific, such as HTTP(S) origin validation.          |
+| `src/agents/colonist/`      | The thin entrypoint that calls `bootstrap()`, and the single Dockerfile.                     |
 
 ## Install and run
 
