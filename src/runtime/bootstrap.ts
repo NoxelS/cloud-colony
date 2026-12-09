@@ -4,6 +4,7 @@ import { buildAgentCard } from "./a2a/card.js";
 import { createTextMessageHandler, type TextRequest } from "./a2a/executor.js";
 import { startA2aServer } from "./a2a/server.js";
 import { type Composition, compose } from "./capabilities/compose.js";
+import { capabilityManifest } from "./capabilities/contract.js";
 import {
   delegateFrom,
   delegateSkills,
@@ -13,14 +14,16 @@ import {
 } from "./capabilities/peers/directory.js";
 import { configPath, loadConfig } from "./config/load.js";
 import { readLiteLlmConfig } from "./litellm-config.js";
-import { createTextGenerator, systemInstructions, textPart, userMessage } from "./llm/client.js";
+import { createTextGenerator } from "./llm/client.js";
 import { createLiteLlmModel } from "./llm/model.js";
+import { buildColonyPrompt } from "./llm/prompt.js";
+import { createPromptSource, PromptStore } from "./llm/prompt-source.js";
 import { LensOtlpTelemetry } from "./telemetry/lens-otlp.js";
 
 export interface MessageReplyDeps {
   readonly peers: PeersCapability | undefined;
   /** The local model path, used when the message names no peer. */
-  readonly generate: () => Promise<string>;
+  readonly generate: (text: string) => Promise<string>;
 }
 
 /**
@@ -44,7 +47,7 @@ export function createMessageReply(
       }
       return await delegateText(deps.peers, delegate.peer, text);
     }
-    return await deps.generate();
+    return await deps.generate(text);
   };
 }
 
@@ -66,20 +69,38 @@ export async function bootstrap(argv: string[]): Promise<void> {
       ? new LensOtlpTelemetry(endpoint, tracingKey, `cloud-colony-${config.metadata.id}`)
       : undefined;
 
+  // The base prompt names only what the composition enabled, so it is built after compose. The
+  // optional overlay is loaded before anything listens: an unreadable prompt must not serve a card.
+  const basePrompt = buildColonyPrompt({
+    id: config.metadata.id,
+    description: config.metadata.description,
+    capabilities: composition.enabled.map(({ id }) => ({
+      id,
+      description: capabilityManifest(id).description,
+    })),
+  });
+  const promptSource = config.prompt
+    ? createPromptSource({ configFile: file, prompt: config.prompt, env: process.env })
+    : undefined;
+  const prompts = new PromptStore(basePrompt, promptSource, {
+    refreshSeconds: config.prompt?.refreshSeconds ?? 0,
+  });
+  await prompts.load();
+
   const { model, models } = createLiteLlmModel(
     baseUrl,
     apiKey,
     config.model.id,
     config.model.name ?? config.model.id,
   );
-  const generate = createTextGenerator(models, model);
+  const generate = createTextGenerator(models, model, prompts);
 
   // Discovery runs before the listener opens: the card must already name the peers that answered.
   const served = await withPeerSkills(composition, peers);
 
   const reply = createMessageReply({
     peers,
-    generate: async () => {
+    generate: async (text) => {
       try {
         if (telemetry) {
           return await telemetry.startSpan(
@@ -88,16 +109,12 @@ export async function bootstrap(argv: string[]): Promise<void> {
               attributes: {
                 "gen_ai.operation.name": "invoke_agent",
                 "gen_ai.agent.name": config.metadata.id,
-                "gen_ai.system_instructions": JSON.stringify([textPart(systemInstructions)]),
-                "gen_ai.input.messages": JSON.stringify([
-                  { role: "user", parts: [textPart(userMessage)] },
-                ]),
               },
             },
-            (span) => generate({ context: withTelemetry(span, BACKGROUND_CONTEXT) }),
+            (span) => generate({ text, context: withTelemetry(span, BACKGROUND_CONTEXT) }),
           );
         }
-        return await generate({ context: BACKGROUND_CONTEXT });
+        return await generate({ text, context: BACKGROUND_CONTEXT });
       } catch {
         throw new Error("The model did not answer.");
       }
@@ -112,6 +129,16 @@ export async function bootstrap(argv: string[]): Promise<void> {
       ...(config.server.baseUrl ? { baseUrl: config.server.baseUrl } : {}),
     },
   );
+
+  // Periodic refresh starts after the listener so the first stdout line stays the A2A banner. The
+  // timer is unref'd and stopped on shutdown; prompt metadata is logged, never prompt content.
+  prompts.start();
+  const stopPrompts = () => prompts.stop();
+  process.once("SIGTERM", stopPrompts);
+  process.once("SIGINT", stopPrompts);
+  const snapshot = prompts.snapshot();
+  const source = promptSource ? `${snapshot.source} ${promptSource.label}` : "base only";
+  console.log(`Prompt: ${source} (sha256 ${snapshot.digest.slice(0, 12)})`);
 }
 
 /**

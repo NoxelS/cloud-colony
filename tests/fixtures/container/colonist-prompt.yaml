@@ -1,0 +1,14 @@
+apiVersion: cloud-colony/v1
+kind: Colonist
+metadata:
+  id: colonist
+  description: Returns a model-generated greeting.
+model:
+  provider: litellm
+  id: qwen4-35b-a3b
+  name: Qwen 4 35B A3B
+server:
+  port: 8080
+prompt:
+  file: /prompt.md
+  maxBytes: 32768

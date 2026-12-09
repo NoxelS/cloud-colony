@@ -21,7 +21,7 @@ server:
   port: 0
 `;
 
-it.each(["success", "dotenv", "reject", "client", "trace"])(
+it.each(["success", "dotenv", "reject", "client", "trace", "prompt", "langfuse", "litellm"])(
   "serves A2A requests with a mock LiteLLM endpoint: %s",
   async (mode) => {
     const result = await execFileAsync(process.execPath, ["tests/fixtures/colonist.mjs", mode], {
@@ -43,6 +43,67 @@ it("boots and serves with a model.id LiteLLM does not expose", async () => {
     env: { ...process.env, SMOKE_MODEL_ID: "no-such-alias" },
   });
   expect(result.stderr).toBe("");
+});
+
+it("fails boot with one line when the prompt file is missing", () => {
+  const directory = mkdtempSync(join(tmpdir(), "cloud-colony-smoke-prompt-"));
+  try {
+    const configPath = join(directory, "colonist.yaml");
+    writeFileSync(configPath, `${config}prompt:\n  file: roleplay.md\n`);
+    const result = spawnSync(process.execPath, ["dist/agents/colonist/index.js"], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        COLONIST_CONFIG: configPath,
+        LITELLM_BASE_URL: "http://127.0.0.1:1/v1",
+        LITELLM_API_KEY: "test-key",
+        COLONIST_BASE_URL: undefined,
+      },
+      timeout: 5_000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.signal).toBeNull();
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe(
+      `prompt.file ${join(directory, "roleplay.md")}: the file does not exist. Create it or remove prompt.file.\n`,
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("fails boot with one line when the prompt URL is unreachable", () => {
+  const directory = mkdtempSync(join(tmpdir(), "cloud-colony-smoke-prompt-url-"));
+  try {
+    const configPath = join(directory, "colonist.yaml");
+    writeFileSync(
+      configPath,
+      `${config}prompt:\n  url: http://127.0.0.1:1/roleplay.md\n  timeoutMs: 200\n`,
+    );
+    const result = spawnSync(process.execPath, ["dist/agents/colonist/index.js"], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        COLONIST_CONFIG: configPath,
+        LITELLM_BASE_URL: "http://127.0.0.1:1/v1",
+        LITELLM_API_KEY: "test-key",
+        COLONIST_BASE_URL: undefined,
+      },
+      timeout: 5_000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.signal).toBeNull();
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe(
+      "prompt.url http://127.0.0.1:1/roleplay.md: could not be reached.\n",
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 it.each([

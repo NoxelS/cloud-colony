@@ -2,9 +2,8 @@ import type { Context } from "@earendil-works/chord/context";
 import type { Model, MutableModels } from "@earendil-works/pi-ai";
 import { AssistantEntry, createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { REQUEST_TIMEOUT_MS } from "./model.js";
-
-const systemInstructions = "Answer clearly and accurately.";
-const userMessage = "Reply with exactly: Hello world!";
+import { composePrompt, promptExtension } from "./prompt.js";
+import type { PromptStore } from "./prompt-source.js";
 
 function textPart(content: string) {
   return { type: "text", content };
@@ -12,6 +11,8 @@ function textPart(content: string) {
 
 export interface GenerateTextContext {
   readonly context: Context;
+  /** The incoming A2A text: the actual user message, not a fixed probe. */
+  readonly text: string;
 }
 
 export type GenerateText = (options: GenerateTextContext) => Promise<string>;
@@ -19,14 +20,19 @@ export type GenerateText = (options: GenerateTextContext) => Promise<string>;
 export function createTextGenerator(
   models: MutableModels,
   model: Model<"openai-completions">,
+  prompts: Pick<PromptStore, "snapshot">,
 ): GenerateText {
-  return async function generate({ context }: GenerateTextContext): Promise<string> {
+  return async function generate({ context, text }: GenerateTextContext): Promise<string> {
+    // One snapshot per request: a refresh cannot change the sections or digest mid-request.
+    const snapshot = prompts.snapshot();
+    const registry = createRegistry();
+    registry.install(promptExtension(snapshot));
     const harness = await Harness.open(
       new MemoryStorage(),
       {
         models,
         telemetry: context.telemetry,
-        registry: createRegistry(),
+        registry,
         settings: {
           retry: { enabled: false },
           stream: { timeoutMs: REQUEST_TIMEOUT_MS, maxRetries: 0 },
@@ -35,17 +41,25 @@ export function createTextGenerator(
       context,
     );
     try {
+      context.telemetry.setAttributes({
+        "gen_ai.system_instructions": JSON.stringify([textPart(composePrompt(snapshot))]),
+        "gen_ai.input.messages": JSON.stringify([{ role: "user", parts: [textPart(text)] }]),
+        "cloud_colony.prompt.source": snapshot.source,
+        "cloud_colony.prompt.digest": snapshot.digest,
+        ...(snapshot.version === undefined
+          ? {}
+          : { "cloud_colony.prompt.version": snapshot.version }),
+        ...(snapshot.environment === undefined
+          ? {}
+          : { "cloud_colony.prompt.environment": snapshot.environment }),
+      });
       const conversation = await harness.root(context, {
         agent: {
           model: { provider: model.provider, modelId: model.id },
           thinkingLevel: "off",
-          instructions: systemInstructions,
         },
       });
-      const submission = await conversation.submit(
-        { type: "input", content: userMessage },
-        context,
-      );
+      const submission = await conversation.submit({ type: "input", content: text }, context);
       const settled = await submission.wait(context);
       if (settled.status !== "done" || settled.type !== "input") {
         throw new Error("LiteLLM did not answer. Check the base URL, API key, and model access.");
@@ -55,7 +69,7 @@ export function createTextGenerator(
         context,
       );
       const message = entry?.model?.[0];
-      const text =
+      const answer =
         message?.role === "assistant"
           ? message.content
               .filter((block) => block.type === "text")
@@ -63,15 +77,17 @@ export function createTextGenerator(
               .join("")
               .trim()
           : "";
-      if (!text) throw new Error("The agent returned no text.");
+      if (!answer) throw new Error("The agent returned no text.");
       context.telemetry.setAttributes({
-        "gen_ai.output.messages": JSON.stringify([{ role: "assistant", parts: [textPart(text)] }]),
+        "gen_ai.output.messages": JSON.stringify([
+          { role: "assistant", parts: [textPart(answer)] },
+        ]),
       });
-      return text;
+      return answer;
     } finally {
       await harness.close(context);
     }
   };
 }
 
-export { systemInstructions, textPart, userMessage };
+export { textPart };

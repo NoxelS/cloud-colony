@@ -22,6 +22,8 @@ The Deployment:
   token;
 - requests 250m CPU / 128Mi and limits 1 CPU / 256Mi;
 - mounts the ConfigMap read-only at `/etc/colonist` and sets `COLONIST_CONFIG=/etc/colonist/colonist.yaml`;
+- optionally mounts an operator prompt read-only beside the config; see
+  [Mounting an operator prompt](#mounting-an-operator-prompt);
 - sets `LITELLM_BASE_URL=http://litellm.litellm.svc.cluster.local:4000/v1` and takes everything
   else secret from `envFrom.secretRef: colonist-secrets`;
 - deliberately does not set `COLONIST_BASE_URL`. The advertised origin lives only in
@@ -33,6 +35,47 @@ The Deployment:
 
 The ConfigMap is content-hashed on purpose: the runtime reads its config only at startup, so a
 fixed name would leave the old config running after a Flux update.
+
+## Mounting an operator prompt
+
+`prompt.file` resolves against the directory of the mounted config file, so a prompt at
+`/etc/colonist/prompts/roleplay.md` is named as `prompts/roleplay.md` in the ConfigMap:
+
+```yaml
+# colonist.yaml
+prompt:
+  file: prompts/roleplay.md
+  maxBytes: 32768
+  refreshSeconds: 0
+```
+
+Mount it from a second ConfigMap and keep the volume read-only. A separate ConfigMap keeps persona
+edits out of the colonist config hash; the Deployment rolls only when the config itself changes.
+
+```yaml
+# kustomization.yaml
+configMapGenerator:
+  - name: colonist-prompt
+    files:
+      - prompts/roleplay.md
+```
+
+```yaml
+# deployment.yaml (inside the colonist container)
+volumeMounts:
+  - name: prompt
+    mountPath: /etc/colonist/prompts
+    readOnly: true
+volumes:
+  - name: prompt
+    configMap:
+      name: colonist-prompt
+```
+
+A content-hashed prompt ConfigMap rolls the pod when the prompt changes. With
+`refreshSeconds: 0`, a mounted update is not read until the next restart. A positive interval
+re-reads the mount; Kubernetes updates a mounted ConfigMap asynchronously, so the refresh is the
+eventual signal, not the immediate one. A failed read keeps the last known good prompt.
 
 ## What the consumer supplies
 
@@ -129,6 +172,16 @@ Verify through the gateway: `GET /v1/agents` lists the colonist, `GET
 /a2a/colonist/.well-known/agent-card.json` returns the proxy copy, a permitted key receives a
 greeting, and a key without the colonist grant is denied.
 
+### The prompt hub
+
+A `prompt.litellm` source reads `GET /prompts/{promptId}` from the same proxy root. The runtime
+derives the origin from `LITELLM_BASE_URL`, so there is no second address and no new egress rule:
+the baseline LiteLLM rule already covers prompt reads. `version` is the proxy's `.vN` prompt-id
+suffix and `environment` is a query parameter; change either in the ConfigMap to roll the overlay.
+In pinned LiteLLM 1.110.x the endpoint is admin-gated. A key that only carries
+`metadata.prompts` receives HTTP 403, so grant the colonist's key the view the proxy requires or use
+the file or Langfuse source.
+
 ## Egress policy
 
 The network policy is static and mirrors what capabilities can need
@@ -140,6 +193,27 @@ The network policy is static and mirrors what capabilities can need
 - Lens on TCP 4318 is allowed for trace export; DNS to the cluster resolver on 53.
 - There is no general internet egress. A destination only LiteLLM knows about is reached by
   LiteLLM, not by the colonist.
+- A `prompt.url` source adds exactly its own origin. With Langfuse Cloud, add one Cilium rule for
+  that hostname on 443; do not widen the base policy to `toEntities: world` or a general FQDN
+  wildcard. `config explain` prints the same destination as `host:port`.
+
+For a Langfuse prompt source at `https://cloud.langfuse.com`, the colonist policy gains one narrow
+egress rule and the DNS visibility that an FQDN destination requires:
+
+```yaml
+egress:
+  - toFQDNs:
+      - matchName: cloud.langfuse.com
+    toPorts:
+      - ports:
+          - port: "443"
+            protocol: TCP
+```
+
+The cluster's DNS proxy or Cilium FQDN cache must be allowed to resolve that name. A self-hosted
+Langfuse is selected by endpoint labels like the LiteLLM rule instead of `toFQDNs`. In both cases
+the rule is specific to the configured prompt host, not general internet access. `config explain`
+prints `Prompt egress: cloud.langfuse.com:443.` for the snippet above.
 
 When a capability declares new egress (a future memory or MCP backend), the consumer must add the
 matching Cilium rule. The manifests are hand-written; nothing generates them from the capability

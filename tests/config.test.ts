@@ -164,3 +164,226 @@ it("keeps a configured baseUrl when COLONIST_BASE_URL is unset", () => {
   const file = write("colonist.yaml", source);
   expect(parseConfig(file, source, {}).server.baseUrl).toBe("https://colonist.example.test/");
 });
+
+it("accepts an absent prompt block", () => {
+  const file = write("colonist.yaml", valid);
+  expect(parseConfig(file, valid).prompt).toBeUndefined();
+});
+
+it("accepts a file prompt and applies its defaults", () => {
+  const source = `${valid}prompt:\n  file: prompts/roleplay.md\n`;
+  const file = write("colonist.yaml", source);
+  expect(parseConfig(file, source).prompt).toEqual({
+    file: "prompts/roleplay.md",
+    format: "text",
+    timeoutMs: 5000,
+    maxBytes: 32 * 1024,
+    refreshSeconds: 0,
+  });
+});
+
+it("rejects a prompt block without a source", () => {
+  const source = `${valid}prompt:\n  maxBytes: 1024\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(
+    /prompt: must set exactly one prompt source: file, url, litellm\./u,
+  );
+});
+
+it("rejects both prompt sources at once", () => {
+  const source = `${valid}prompt:\n  file: roleplay.md\n  url: https://prompts.example.test/roleplay.md\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(
+    /prompt: must set exactly one prompt source; remove the extra one\./u,
+  );
+});
+
+it("rejects an empty prompt path", () => {
+  const source = `${valid}prompt:\n  file: ""\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(/prompt\.file: must name a prompt file\./u);
+});
+
+it("bounds prompt maxBytes", () => {
+  for (const maxBytes of [0, 65_537]) {
+    const source = `${valid}prompt:\n  file: roleplay.md\n  maxBytes: ${maxBytes}\n`;
+    const file = write("colonist.yaml", source);
+    expect(() => parseConfig(file, source)).toThrow(/prompt\.maxBytes/u);
+  }
+});
+
+it("rejects a negative prompt refresh interval", () => {
+  const source = `${valid}prompt:\n  file: roleplay.md\n  refreshSeconds: -1\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(/prompt\.refreshSeconds/u);
+});
+
+it("accepts a URL prompt with its transport defaults", () => {
+  const source = `${valid}prompt:\n  url: https://cloud.langfuse.com/api/public/v2/prompts/roleplay?label=production\n`;
+  const file = write("colonist.yaml", source);
+  expect(parseConfig(file, source).prompt).toMatchObject({
+    url: "https://cloud.langfuse.com/api/public/v2/prompts/roleplay?label=production",
+    format: "text",
+    timeoutMs: 5000,
+    maxBytes: 32 * 1024,
+    refreshSeconds: 0,
+  });
+});
+
+it("accepts a Langfuse prompt with basic auth", () => {
+  const source = `${valid}prompt:
+  url: https://cloud.langfuse.com/api/public/v2/prompts/roleplay?label=production
+  format: langfuse
+  basicAuth:
+    username: \${LANGFUSE_PUBLIC_KEY}
+    password: \${LANGFUSE_SECRET_KEY}
+  timeoutMs: 1000
+  refreshSeconds: 300
+`;
+  const file = write("colonist.yaml", source);
+  process.env.LANGFUSE_PUBLIC_KEY = "pk-test";
+  process.env.LANGFUSE_SECRET_KEY = "sk-test";
+  try {
+    expect(parseConfig(file, source).prompt).toMatchObject({
+      format: "langfuse",
+      basicAuth: { username: "pk-test", password: "sk-test" },
+      timeoutMs: 1000,
+      refreshSeconds: 300,
+    });
+  } finally {
+    delete process.env.LANGFUSE_PUBLIC_KEY;
+    delete process.env.LANGFUSE_SECRET_KEY;
+  }
+});
+
+it.each([
+  ["file:", "file:///etc/passwd"],
+  ["data:", "data:text/plain,roleplay"],
+  ["embedded credentials", "https://user:secret@prompts.example.test/roleplay.md"],
+  ["a fragment", "https://prompts.example.test/roleplay.md#section"],
+])("rejects a prompt URL with %s", (_name, url) => {
+  const source = `${valid}prompt:\n  url: ${url}\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(/prompt\.url: must be an HTTP or HTTPS URL/u);
+});
+
+it("rejects URL-only fields on a file prompt", () => {
+  for (const block of [
+    "  format: langfuse\n",
+    "  basicAuth:\n    username: user\n    password: pass\n",
+    "  headers:\n    X-Api-Key: secret\n",
+  ]) {
+    const source = `${valid}prompt:\n  file: roleplay.md\n${block}`;
+    const file = write("colonist.yaml", source);
+    expect(() => parseConfig(file, source)).toThrow(/is only valid with prompt\.url\./u);
+  }
+});
+
+it("rejects basicAuth together with an Authorization header", () => {
+  const source = `${valid}prompt:
+  url: https://prompts.example.test/roleplay.md
+  basicAuth:
+    username: user
+    password: pass
+  headers:
+    authorization: Bearer token
+`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(
+    /prompt\.basicAuth: cannot be combined with an explicit Authorization header\./u,
+  );
+});
+
+it("requires auth for a Langfuse prompt", () => {
+  const source = `${valid}prompt:\n  url: https://cloud.langfuse.com/api/public/v2/prompts/roleplay\n  format: langfuse\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(
+    /prompt\.basicAuth: is required with format: langfuse\./u,
+  );
+});
+
+it("accepts an explicit Authorization header instead of basicAuth", () => {
+  const source = `${valid}prompt:
+  url: https://cloud.langfuse.com/api/public/v2/prompts/roleplay
+  format: langfuse
+  headers:
+    Authorization: Bearer token
+`;
+  const file = write("colonist.yaml", source);
+  expect(parseConfig(file, source).prompt?.headers).toEqual({ Authorization: "Bearer token" });
+});
+
+it("rejects an invalid header name", () => {
+  const source = `${valid}prompt:\n  url: https://prompts.example.test/roleplay.md\n  headers:\n    "bad header": value\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(/must be a valid HTTP header name\./u);
+});
+
+it("bounds the prompt request timeout", () => {
+  for (const timeoutMs of [0, 30_001]) {
+    const source = `${valid}prompt:\n  url: https://prompts.example.test/roleplay.md\n  timeoutMs: ${timeoutMs}\n`;
+    const file = write("colonist.yaml", source);
+    expect(() => parseConfig(file, source)).toThrow(/prompt\.timeoutMs/u);
+  }
+});
+
+it("accepts a LiteLLM prompt with a version and environment", () => {
+  const source = `${valid}prompt:
+  litellm:
+    promptId: colonist-roleplay
+    version: 3
+    environment: production
+  timeoutMs: 1000
+  refreshSeconds: 300
+`;
+  const file = write("colonist.yaml", source);
+  expect(parseConfig(file, source).prompt).toMatchObject({
+    litellm: { promptId: "colonist-roleplay", version: 3, environment: "production" },
+    timeoutMs: 1000,
+    refreshSeconds: 300,
+  });
+});
+
+it("requires a LiteLLM promptId", () => {
+  const source = `${valid}prompt:\n  litellm:\n    version: 3\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(/prompt\.litellm\.promptId/u);
+});
+
+it.each([
+  ["a slash", "folder/roleplay"],
+  ["a traversal segment", ".."],
+  ["a leading dot", ".roleplay"],
+])("rejects a LiteLLM prompt id with %s", (_name, promptId) => {
+  const source = `${valid}prompt:\n  litellm:\n    promptId: "${promptId}"\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(/prompt\.litellm\.promptId/u);
+});
+
+it("rejects a versioned LiteLLM prompt id next to version", () => {
+  const source = `${valid}prompt:\n  litellm:\n    promptId: colonist-roleplay.v2\n    version: 3\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(
+    /prompt\.litellm\.promptId: must not include a \.vN suffix when prompt\.litellm\.version is set\./u,
+  );
+});
+
+it("rejects URL-only fields on a LiteLLM prompt", () => {
+  for (const block of [
+    "  format: langfuse\n",
+    "  basicAuth:\n    username: user\n    password: pass\n",
+    "  headers:\n    X-Api-Key: secret\n",
+  ]) {
+    const source = `${valid}prompt:\n  litellm:\n    promptId: roleplay\n${block}`;
+    const file = write("colonist.yaml", source);
+    expect(() => parseConfig(file, source)).toThrow(/is only valid with prompt\.url\./u);
+  }
+});
+
+it("bounds LiteLLM prompt version and environment", () => {
+  for (const selection of ["version: 0", 'environment: ""']) {
+    const source = `${valid}prompt:\n  litellm:\n    promptId: roleplay\n    ${selection}\n`;
+    const file = write("colonist.yaml", source);
+    expect(() => parseConfig(file, source)).toThrow(/prompt\.litellm/u);
+  }
+});

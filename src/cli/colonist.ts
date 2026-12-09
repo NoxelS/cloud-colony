@@ -3,7 +3,9 @@ import { resolve } from "node:path";
 import { toJSONSchema } from "zod";
 import { compose } from "../runtime/capabilities/compose.js";
 import { type InterpolationRecord, loadConfigDetail } from "../runtime/config/load.js";
-import { colonistSchema } from "../runtime/config/schema.js";
+import { colonistSchema, type PromptConfig } from "../runtime/config/schema.js";
+import { promptEgress, promptUrlLabel } from "../runtime/llm/prompt-http.js";
+import { resolvePromptFile } from "../runtime/llm/prompt-source.js";
 
 const REDACTED = "***";
 
@@ -30,7 +32,7 @@ function requirePath(command: string, value: string | undefined): string {
  * value would put a credential in a terminal or a log.
  */
 function redact(value: unknown, interpolated: InterpolationRecord, path: string): unknown {
-  if (interpolated.substituted.has(path)) return REDACTED;
+  if (interpolated.substituted.has(path) || isSensitivePath(path)) return REDACTED;
   if (Array.isArray(value)) {
     return value.map((item, index) => redact(item, interpolated, joinPath(path, index)));
   }
@@ -43,6 +45,18 @@ function redact(value: unknown, interpolated: InterpolationRecord, path: string)
     );
   }
   return value;
+}
+
+/**
+ * Auth values are masked even when they were written literally: `config explain` may be piped to a
+ * log, and a header or basic-auth pair is a credential regardless of where it came from.
+ */
+function isSensitivePath(path: string): boolean {
+  return (
+    path === "prompt.basicAuth.username" ||
+    path === "prompt.basicAuth.password" ||
+    path.startsWith("prompt.headers.")
+  );
 }
 
 function joinPath(base: string, key: string | number): string {
@@ -71,6 +85,65 @@ function explain(file: string): void {
         : "none beyond LiteLLM."
     }`,
   );
+  printPromptSummary(config.prompt, file, interpolated);
+}
+
+/**
+ * The prompt location, never its content: `config explain` stays offline, so it cannot and must
+ * not load the overlay. A URL that came from the environment is masked like any other value, but
+ * its egress is still printed so a Cilium rule can name the same destination.
+ */
+function printPromptSummary(
+  prompt: PromptConfig | undefined,
+  file: string,
+  interpolated: InterpolationRecord,
+): void {
+  if (!prompt) {
+    console.log("Prompt: base only.");
+    return;
+  }
+  const refresh = prompt.refreshSeconds === 0 ? "boot only" : `every ${prompt.refreshSeconds}s`;
+  if (prompt.file !== undefined) {
+    const path = interpolated.substituted.has("prompt.file")
+      ? REDACTED
+      : resolvePromptFile(file, prompt.file);
+    console.log(`Prompt: file ${path} (maxBytes ${prompt.maxBytes}, refresh ${refresh}).`);
+    return;
+  }
+  if (prompt.url !== undefined) {
+    const url = interpolated.substituted.has("prompt.url") ? REDACTED : promptUrlLabel(prompt.url);
+    console.log(
+      `Prompt: url ${url} (format ${prompt.format}, timeout ${prompt.timeoutMs}ms, refresh ${refresh}).`,
+    );
+    const egress = promptEgress(prompt.url);
+    console.log(`Prompt egress: ${egress.host}:${egress.port}.`);
+    return;
+  }
+  if (prompt.litellm !== undefined) {
+    const { promptId, version, environment } = prompt.litellm;
+    const selection = [
+      version === undefined ? "" : `v${version}`,
+      environment === undefined ? "" : environment,
+    ].filter(Boolean);
+    console.log(
+      `Prompt: litellm ${promptId}${selection.length === 0 ? "" : ` (${selection.join(", ")})`} (timeout ${prompt.timeoutMs}ms, refresh ${refresh}).`,
+    );
+    // The prompt endpoint lives at the LiteLLM origin, which is already baseline egress.
+    const baseUrl = process.env.LITELLM_BASE_URL?.trim();
+    if (baseUrl) {
+      try {
+        const egress = promptEgress(baseUrl);
+        console.log(`Prompt egress: ${egress.host}:${egress.port}.`);
+        return;
+      } catch {
+        // Fall through to the baseline line; boot reports the invalid URL.
+      }
+    }
+    console.log("Prompt egress: none beyond LiteLLM.");
+    return;
+  }
+  // The schema requires exactly one source, so this is unreachable for a parsed config.
+  console.log("Prompt: base only.");
 }
 
 function main(argv: string[]): void {

@@ -8,17 +8,24 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const mode = process.argv[2] ?? "success";
+const traced = mode === "trace" || mode === "langfuse" || mode === "litellm";
 const entrypoint = resolve("dist/agents/colonist/index.js");
 const agentId = "colonist";
 const apiKey = "smoke-test-key";
 // The fixture writes this id into its config and expects it in the request body. The
 // container check mounts the reference config, whose id matches the default.
 const modelId = process.env.SMOKE_MODEL_ID ?? "qwen4-35b-a3b";
+// A prompt mode and the container prompt run mount an overlay; the mock then checks that it was
+// appended after the base prompt instead of replacing it.
+const operatorOverlay = "OPERATOR OVERLAY: You are a careful colonist.";
+let expectedOperator = process.env.SMOKE_PROMPT_EXPECT;
+const langfusePublicKey = "pk-smoke";
+const langfuseSecretKey = "sk-smoke";
 let requests = 0;
 const traceSpans = [];
 const { promise: exported, resolve: finishExport } = Promise.withResolvers();
 const server = createServer(async (request, response) => {
-  if (mode === "trace" && request.url === "/v1/traces") {
+  if (traced && request.url === "/v1/traces") {
     assert.equal(request.method, "POST");
     assert.equal(request.headers.authorization, "Bearer smoke-test-tracing-key");
     let body = "";
@@ -37,6 +44,30 @@ const server = createServer(async (request, response) => {
     response.end("{}");
     return;
   }
+  if (request.url === "/prompts/colonist-roleplay.v3?environment=production") {
+    assert.equal(request.method, "GET");
+    assert.equal(request.headers.authorization, `Bearer ${apiKey}`);
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(
+      JSON.stringify({
+        prompt_spec: { version: 3, environment: "production", litellm_params: {} },
+        raw_prompt_template: { content: operatorOverlay },
+      }),
+    );
+    return;
+  }
+  if (request.url?.startsWith("/api/public/v2/prompts/roleplay")) {
+    assert.equal(request.method, "GET");
+    assert.equal(
+      request.headers.authorization,
+      `Basic ${Buffer.from(`${langfusePublicKey}:${langfuseSecretKey}`).toString("base64")}`,
+    );
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(
+      JSON.stringify({ name: "roleplay", version: 7, type: "text", prompt: operatorOverlay }),
+    );
+    return;
+  }
   requests += 1;
   assert.equal(request.method, "POST");
   assert.equal(request.url, "/v1/chat/completions");
@@ -47,11 +78,24 @@ const server = createServer(async (request, response) => {
   assert.equal(payload.model, modelId);
   assert.equal(payload.stream, true);
   assert.equal(payload.max_tokens, 128);
+  const system = payload.messages.find((message) => message.role === "system");
+  assert.ok(system, "Every request carries a system prompt");
+  assert.match(system.content, /^# Colonist\n\nYou are the colonist `colonist`\./u);
+  assert.match(system.content, /Returns a model-generated greeting\./u);
+  assert.match(system.content, /## Runtime rules/u);
+  if (expectedOperator) {
+    assert.ok(
+      system.content.endsWith(expectedOperator),
+      "The operator overlay must be appended after the base prompt",
+    );
+  } else {
+    assert.ok(!system.content.includes("OPERATOR OVERLAY"), "Unexpected operator overlay");
+  }
+  const userMessages = payload.messages.filter((message) => message.role === "user");
+  assert.equal(userMessages.length, 1, "The request carries the incoming A2A text once");
   assert.ok(
-    payload.messages.some(
-      (message) =>
-        message.role === "user" && message.content === "Reply with exactly: Hello world!",
-    ),
+    ["Hello", "Hello again"].includes(userMessages[0].content),
+    `Unexpected user message: ${userMessages[0].content}`,
   );
 
   if (mode === "reject" && requests === 1) {
@@ -95,13 +139,32 @@ const env = {
   // The advertised origin is asserted from the config this fixture writes, so an inherited
   // override must not leak in. COLONIST_CONFIG is load-bearing: the container mounts one.
   COLONIST_BASE_URL: undefined,
-  ...(mode === "trace" && {
+  ...(traced && {
     LENS_OTLP_ENDPOINT: `${baseUrl}/traces`,
     LITELLM_TRACING_KEY: "smoke-test-tracing-key",
   }),
 };
 const advertisedUrl = "http://colonist.example.test:8080/";
-function configText({ port, advertise }) {
+function configText({ port, advertise, promptFile, promptUrl, litellmPrompt }) {
+  const prompt = promptFile
+    ? `prompt:\n  file: ${promptFile}\n  maxBytes: 32768\n`
+    : promptUrl
+      ? `prompt:
+  url: ${promptUrl}
+  format: langfuse
+  basicAuth:
+    username: ${langfusePublicKey}
+    password: ${langfuseSecretKey}
+  timeoutMs: 1000
+`
+      : litellmPrompt
+        ? `prompt:
+  litellm:
+    promptId: colonist-roleplay
+    version: 3
+    environment: production
+`
+        : "";
   return `apiVersion: cloud-colony/v1
 kind: Colonist
 metadata:
@@ -113,7 +176,7 @@ model:
   name: Qwen 4 35B A3B
 server:
   port: ${port}
-${advertise ? `  baseUrl: ${advertisedUrl}\n` : ""}`;
+${advertise ? `  baseUrl: ${advertisedUrl}\n` : ""}${prompt}`;
 }
 
 // The container check bind-mounts the config and sets COLONIST_CONFIG, so the fixture must use
@@ -140,6 +203,34 @@ try {
     delete env.LITELLM_BASE_URL;
     delete env.LITELLM_API_KEY;
     childArgs.push("--env-file=.env");
+  } else if (mode === "litellm") {
+    // The mock LiteLLM proxy serves the prompt at its root, not under /v1; tracing is enabled
+    // for the same run so the root span can be checked for version and environment.
+    directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
+    const configPath = join(directory, "colonist.yaml");
+    await writeFile(configPath, configText({ port: 0, advertise: false, litellmPrompt: true }));
+    env.COLONIST_CONFIG = configPath;
+    expectedOperator = operatorOverlay;
+  } else if (mode === "langfuse") {
+    // The mock Langfuse endpoint is the prompt source; tracing is enabled for the same run so
+    // the exported root spans can be checked for the prompt source and version.
+    directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
+    const configPath = join(directory, "colonist.yaml");
+    const promptUrl = `http://127.0.0.1:${address.port}/api/public/v2/prompts/roleplay?label=production`;
+    await writeFile(configPath, configText({ port: 0, advertise: false, promptUrl }));
+    env.COLONIST_CONFIG = configPath;
+    expectedOperator = operatorOverlay;
+  } else if (mode === "prompt") {
+    // The overlay path is relative to the config file, so it must resolve beside colonist.yaml.
+    directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
+    const configPath = join(directory, "colonist.yaml");
+    await writeFile(join(directory, "roleplay.md"), operatorOverlay);
+    await writeFile(
+      configPath,
+      configText({ port: 0, advertise: false, promptFile: "roleplay.md" }),
+    );
+    env.COLONIST_CONFIG = configPath;
+    expectedOperator = operatorOverlay;
   } else {
     directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
     const configPath = join(directory, "colonist.yaml");
@@ -248,7 +339,7 @@ try {
       assert.notEqual(replies[0].result.message.messageId, replies[1].result.message.messageId);
       assert.equal(requests, mode === "reject" ? 3 : 2);
     }
-    if (mode === "trace") {
+    if (traced) {
       await Promise.race([
         exported,
         exited.then(() => assert.fail("Agent exited before exporting both greeting traces")),
@@ -265,12 +356,46 @@ try {
         const instructions = root.attributes.find(
           ({ key }) => key === "gen_ai.system_instructions",
         );
-        assert.deepEqual(JSON.parse(instructions.value.stringValue), [
-          { type: "text", content: "Answer clearly and accurately." },
-        ]);
+        const systemPrompt = JSON.parse(instructions.value.stringValue)[0].content;
+        assert.match(systemPrompt, /^# Colonist\n\nYou are the colonist `colonist`\./u);
+        assert.match(systemPrompt, /Returns a model-generated greeting\./u);
+        assert.match(systemPrompt, /## Runtime rules/u);
+        if (mode === "langfuse" || mode === "litellm") {
+          assert.ok(systemPrompt.endsWith(operatorOverlay));
+        } else {
+          assert.ok(!systemPrompt.includes("OPERATOR OVERLAY"));
+        }
+        const promptSource = root.attributes.find(
+          ({ key }) => key === "cloud_colony.prompt.source",
+        );
+        const expectedSource =
+          mode === "langfuse" ? "url" : mode === "litellm" ? "litellm" : "none";
+        assert.equal(promptSource.value.stringValue, expectedSource);
+        const promptVersion = root.attributes.find(
+          ({ key }) => key === "cloud_colony.prompt.version",
+        );
+        if (mode === "langfuse") {
+          assert.equal(promptVersion.value.intValue, "7");
+        } else if (mode === "litellm") {
+          assert.equal(promptVersion.value.intValue, "3");
+        } else {
+          assert.equal(promptVersion, undefined);
+        }
+        const promptEnvironment = root.attributes.find(
+          ({ key }) => key === "cloud_colony.prompt.environment",
+        );
+        if (mode === "litellm") {
+          assert.equal(promptEnvironment.value.stringValue, "production");
+        } else {
+          assert.equal(promptEnvironment, undefined);
+        }
+        const promptDigest = root.attributes.find(
+          ({ key }) => key === "cloud_colony.prompt.digest",
+        );
+        assert.match(promptDigest.value.stringValue, /^[a-f0-9]{64}$/u);
         const input = root.attributes.find(({ key }) => key === "gen_ai.input.messages");
         assert.deepEqual(JSON.parse(input.value.stringValue), [
-          { role: "user", parts: [{ type: "text", content: "Reply with exactly: Hello world!" }] },
+          { role: "user", parts: [{ type: "text", content: "Hello" }] },
         ]);
         const output = root.attributes.find(({ key }) => key === "gen_ai.output.messages");
         assert.deepEqual(JSON.parse(output.value.stringValue), [

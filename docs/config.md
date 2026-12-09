@@ -16,6 +16,8 @@ model:
   name: Qwen 4 35B A3B
 server:
   port: 8080
+# prompt:
+#   file: prompts/roleplay.md
 # capabilities:
 #   peers:
 #     allow: [researcher]
@@ -74,6 +76,84 @@ origin or a published port mapping. The deployment sets it from the mounted Conf
 `COLONIST_BASE_URL` always replaces `server.baseUrl` when it is set, in both `config check` and at
 boot. That is the only environment override of a config value, and the two can never disagree
 because the override is applied before validation.
+
+### `prompt`
+
+Optional. Absence means the colonist uses only the image-owned base prompt. When present, exactly
+one source is required: `file`, `url`, or `litellm`.
+
+Local file:
+
+```yaml
+prompt:
+  file: /etc/colonist/prompts/roleplay.md
+  maxBytes: 32768
+  refreshSeconds: 0
+```
+
+Langfuse text prompt:
+
+```yaml
+prompt:
+  url: https://cloud.langfuse.com/api/public/v2/prompts/colonist-roleplay?label=production
+  format: langfuse
+  basicAuth:
+    username: ${LANGFUSE_PUBLIC_KEY}
+    password: ${LANGFUSE_SECRET_KEY}
+  maxBytes: 32768
+  timeoutMs: 5000
+  refreshSeconds: 300
+```
+
+| Field            | Required | Rules                                                                                                                                   |
+| ---------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `file`           | one of   | Path to the operator overlay. A relative path resolves against the config file's directory.                                             |
+| `url`            | one of   | HTTP(S) URL of the overlay. No credentials in the URL and no fragment. `file:` and `data:` are rejected.                                |
+| `format`         | no       | `text` (default) reads the body; `langfuse` parses the Langfuse text-prompt JSON and rejects chat prompts. Only valid with `url`.       |
+| `basicAuth`      | no       | `username` and `password`, sent as `Authorization: Basic ...`. Langfuse uses the public key as username and the secret key as password. |
+| `headers`        | no       | Extra request headers for bearer or custom auth. Cannot combine an explicit `Authorization` header with `basicAuth`.                    |
+| `timeoutMs`      | no       | URL request timeout. Defaults to 5000; the cap is 30000.                                                                                |
+| `maxBytes`       | no       | Raw byte limit before decoding. Defaults to 32768; the hard cap is 65536.                                                               |
+| `refreshSeconds` | no       | Re-read interval. `0` or absent takes one boot-time snapshot. A positive value re-reads periodically and keeps the last good overlay.   |
+
+The overlay is appended after the base as a second pi-durable section, so it can add roleplay,
+persona, tasking, tone, and domain instructions. It cannot grant a capability or relax a runtime
+rule; permissions are enforced by code. All sources must be valid UTF-8. A leading BOM is stripped,
+line endings are normalized to `\n`, and empty or whitespace-only content is rejected.
+
+A missing, unreadable, empty, invalid, oversize, unauthorized, or timed-out source fails boot with
+one actionable line and no listener. A failed refresh after boot keeps the last known good prompt
+and logs one warning; it does not stop the listener. Prompt content is never logged, and a redirect
+is refused rather than followed so the configured URL stays the only approved destination.
+
+`format: langfuse` calls `GET /api/public/v2/prompts/{name}` with HTTP Basic auth. Langfuse text
+prompts return a string `prompt` and a `version`; chat prompts return an array and are rejected. In
+this repository Langfuse is a prompt store only, not a tracing backend.
+
+A LiteLLM prompt hub source:
+
+```yaml
+prompt:
+  litellm:
+    promptId: colonist-roleplay
+    version: 3
+    environment: production
+  maxBytes: 32768
+  timeoutMs: 5000
+  refreshSeconds: 300
+```
+
+The colonist calls `GET /prompts/{promptId}` at the LiteLLM proxy root, derived from
+`LITELLM_BASE_URL` with its `/v1` path dropped. `version` becomes the proxy's `.vN` prompt-id
+suffix and `environment` becomes the `environment` query parameter; absent, the proxy serves its
+latest/default prompt. Auth is the existing `LITELLM_API_KEY`, and the resolved
+`prompt_spec.version` and `prompt_spec.environment` are recorded in telemetry.
+
+In LiteLLM 1.110.x this endpoint requires a key with proxy-admin view. A key that only lists
+`metadata.prompts` is rejected with HTTP 403; the metadata narrows access but does not replace the
+admin check. Verify the key permissions with `curl -H "Authorization: Bearer $LITELLM_API_KEY"
+"$LITELLM_ORIGIN/prompts/colonist-roleplay"` before switching a colonist to this source. The source
+adds no egress beyond LiteLLM.
 
 ### `capabilities`
 
@@ -142,8 +222,11 @@ pnpm colonist schema --out schema.json
   It prints `<path>: valid colonist config.` or one actionable line and exits non-zero.
 - `config explain <path>` does the same and then composes the capabilities. It prints the resolved
   config (with environment-derived values masked), the enabled capability ids, the required secret
-  names, and the required egress as `host:port` pairs. It fails on an unimplemented capability or a
-  missing declared secret, exactly as boot would.
+  names, the required egress as `host:port` pairs, and the prompt source. For a file prompt it
+  prints the resolved path; for a URL prompt it prints the prompt egress as `host:port`. Basic-auth
+  and header values are always masked. It never reads or fetches the prompt content, so the command
+  stays offline. It fails on an unimplemented capability or a missing declared secret, exactly as
+  boot would.
 - `schema` prints the draft 2020-12 JSON schema. The schema cannot express the HTTP(S)-origin
   refinement on `server.baseUrl`/`gatewayBaseUrl`; `config check` enforces it.
 

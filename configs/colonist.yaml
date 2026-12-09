@@ -10,3 +10,28 @@ model:
   name: Qwen 4 35B A3B
 server:
   port: 8080
+# Optional operator overlay appended after the image-owned base prompt. Set exactly one source.
+# A relative file path resolves against this file's directory. A URL source may read a text body
+# or a Langfuse text prompt; `format: langfuse` requires basicAuth or an Authorization header.
+# prompt:
+#   file: prompts/roleplay.md
+#   maxBytes: 32768
+#   refreshSeconds: 0
+# prompt:
+#   url: https://cloud.langfuse.com/api/public/v2/prompts/colonist-roleplay?label=production
+#   format: langfuse
+#   basicAuth:
+#     username: ${LANGFUSE_PUBLIC_KEY}
+#     password: ${LANGFUSE_SECRET_KEY}
+#   timeoutMs: 5000
+#   refreshSeconds: 300
+# Or fetch the overlay by prompt id from the LiteLLM proxy. The endpoint is at the proxy root and
+# uses the existing LITELLM_BASE_URL and LITELLM_API_KEY. Pinned LiteLLM 1.110.x requires a key
+# with proxy-admin view for prompt reads.
+# prompt:
+#   litellm:
+#     promptId: colonist-roleplay
+#     version: 3
+#     environment: production
+#   timeoutMs: 5000
+#   refreshSeconds: 300

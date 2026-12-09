@@ -10,15 +10,15 @@ a capability comes from that config; the image contains no agent-specific behavi
 
 Agent-agnostic code:
 
-| Path            | Responsibility                                                                                                       |
-| --------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `config/`       | Read the YAML, interpolate `${VAR}`, apply the environment override, validate against the `cloud-colony/v1` schema.  |
-| `capabilities/` | The capability contract and registry, the config schema derived from it, composition, and the capability modules.    |
-| `utils/`        | Shared helpers that are not capability-specific, such as HTTP(S) origin validation.                                  |
-| `a2a/`          | Build the agent card, translate A2A requests, run the JSON-RPC server, serve the card and the health probes.         |
-| `llm/`          | Build the LiteLLM model from `model.id`/`model.name` and run one pi-durable conversation per request.                |
-| `telemetry/`    | Export spans to Lens over OTLP when tracing is configured.                                                           |
-| `bootstrap.ts`  | The boot sequence below; the only module that wires configuration, capabilities, network, and the listener together. |
+| Path            | Responsibility                                                                                                                               |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config/`       | Read the YAML, interpolate `${VAR}`, apply the environment override, validate against the `cloud-colony/v1` schema.                          |
+| `capabilities/` | The capability contract and registry, the config schema derived from it, composition, and the capability modules.                            |
+| `utils/`        | Shared helpers that are not capability-specific, such as HTTP(S) origin validation.                                                          |
+| `a2a/`          | Build the agent card, translate A2A requests, run the JSON-RPC server, serve the card and the health probes.                                 |
+| `llm/`          | Build the LiteLLM model from `model.id`/`model.name`, compose the base and operator prompt, and run one pi-durable conversation per request. |
+| `telemetry/`    | Export spans to Lens over OTLP when tracing is configured.                                                                                   |
+| `bootstrap.ts`  | The boot sequence below; the only module that wires configuration, capabilities, network, and the listener together.                         |
 
 ### `src/runtime/capabilities/` — the capability layer
 
@@ -54,16 +54,20 @@ The order is deliberate: nothing listens until the process knows what it can do.
    independent of YAML key order. A capability with no implementation in this image fails the
    process; so does a declared secret that is not set. Factories are synchronous and make no network
    calls, because `config explain` runs the same composition.
-4. **Prepare the model.** Read `LITELLM_BASE_URL` and `LITELLM_API_KEY`, validate the URL, and build
+4. **Prepare the prompt.** Build the image-owned base prompt from `metadata` and the enabled
+   composition, then load the optional operator overlay from its configured source. The overlay is
+   checked before anything listens: a missing, unreadable, empty, invalid, or oversize source stops
+   the process. With `refreshSeconds > 0`, later reloads keep the last known good overlay.
+5. **Prepare the model.** Read `LITELLM_BASE_URL` and `LITELLM_API_KEY`, validate the URL, and build
    the LiteLLM provider with `model.id` as the `model_name` and `model.name` as the display label.
    If tracing is configured, both `LENS_OTLP_ENDPOINT` and `LITELLM_TRACING_KEY` must be set.
-5. **Discover peers.** Only when `capabilities.peers` is enabled: fetch every allowlisted peer's
+6. **Discover peers.** Only when `capabilities.peers` is enabled: fetch every allowlisted peer's
    card through the LiteLLM gateway, concurrently, against one five-second deadline. A peer that
    does not answer is logged and omitted. This happens before the listener opens so the served card
    already names the reachable peers.
-6. **Serve.** Build the card (a card defect throws before the socket binds), bind `0.0.0.0` on
+7. **Serve.** Build the card (a card defect throws before the socket binds), bind `0.0.0.0` on
    `server.port`, and register `GET /.well-known/agent-card.json`, `POST /`, `GET /healthz`, and
-   `GET /readyz`.
+   `GET /readyz`. Start the prompt refresh timer after the listener opens.
 
 ## Fail closed
 
@@ -77,7 +81,8 @@ These conditions fail the process:
   is not set;
 - a capability contributes an unsupported card flag or a duplicate skill id;
 - `LITELLM_BASE_URL` or `LITELLM_API_KEY` is missing or the base URL is not HTTP(S);
-- exactly one of `LENS_OTLP_ENDPOINT` and `LITELLM_TRACING_KEY` is set.
+- exactly one of `LENS_OTLP_ENDPOINT` and `LITELLM_TRACING_KEY` is set;
+- the configured operator prompt source is missing, unreadable, empty, invalid, or over its byte cap.
 
 Two failures are deliberately not fatal:
 - **Peer discovery.** Peers are external processes; if a peer's downtime killed its callers, one
@@ -85,6 +90,9 @@ Two failures are deliberately not fatal:
   card, which is the failure signal.
 - **A model request.** LiteLLM rejecting a request returns one A2A error to that caller. The
   process stays up and serves the next request.
+- **A prompt refresh.** A positive `prompt.refreshSeconds` re-reads the overlay after boot. A failed
+  reload logs one warning and keeps the last known good prompt, because the previous prompt is
+  still valid and the failure is visible.
 
 The distinction is: state that the process itself must get right fails at boot; state that belongs
 to another service degrades visibly at the point of use.
@@ -106,10 +114,11 @@ to another service degrades visibly at the point of use.
   capability set are already fixed when the listener opens, so readiness needs no model check.
 - SIGTERM and SIGINT close the listener and drain active requests; the deployment allows 40 seconds.
 
-A request creates a fresh in-memory pi-durable conversation, asks a fixed greeting prompt, and
-returns the model's text. The incoming message text is used only when the request delegates to a
-peer: a plain `SendMessage` is a health/greeting probe in this milestone. Nothing is persisted, so a
-request leaves no task history.
+A request creates a fresh in-memory pi-durable conversation. The prompt is two ordered sections:
+`colony` (the image-owned base) first, then `operator` (the optional overlay). The incoming
+`SendMessage` text is submitted as the user message, and the model's text is returned. Nothing is
+persisted, so a request leaves no task history. Prompt telemetry records the rendered sections,
+the actual input, and the source plus SHA-256 digest; it never records prompt content in logs.
 
 ## The boundary with a cluster
 

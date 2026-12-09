@@ -11,3 +11,4 @@ rewriting it.
 - [0006: secrets reach the process only through the environment](0006-secrets-via-env.md)
 - [0007: egress is derived from capability manifests](0007-egress-from-manifests.md)
 - [0008: model identity lives in config](0008-model-identity.md)
+- [0009: the system prompt is an image-owned base plus an operator overlay](0009-prompt-layers.md)

@@ -59,6 +59,24 @@ server:
   baseUrl: http://colonist-colonist.cloud-colony.svc.cluster.local:8080/
 ```
 
+### Optional operator prompt
+
+`prompt.file` resolves against the mounted config's directory. Mount a separate read-only
+ConfigMap at `/etc/colonist/prompts` and name the overlay relative to the config:
+
+```yaml
+# colonist.yaml
+prompt:
+  file: prompts/roleplay.md
+  maxBytes: 32768
+  refreshSeconds: 0
+```
+
+The prompt is appended after the image-owned base and never replaces it. A missing or invalid
+file fails boot before the listener opens. Keep the prompt in its own content-hashed ConfigMap so
+persona edits roll the pod without changing the colonist config hash. With `refreshSeconds: 0`,
+mount changes are picked up on restart; a positive interval re-reads the mounted file.
+
 ### 3. SOPS-managed secrets
 
 The Deployment reads secrets through `envFrom`/`secretRef` (`colonist-secrets`). The consumer keeps
@@ -118,6 +136,11 @@ What the proxy rewrites versus passes through (`a2a_endpoints.py:get_agent_card`
 The operator adjusts two things by hand: the top-level `url` (the colonist's in-cluster origin,
 which the proxy rewrites on the way out) and `protocolVersion`. Every other field is copied from
 the served card.
+
+If a colonist uses `prompt.litellm`, it reads `GET /prompts/{promptId}` at the proxy root with the
+same `LITELLM_API_KEY`. Pinned LiteLLM 1.110.x requires proxy-admin view for that endpoint; a key
+with only `metadata.prompts` is rejected with 403. Prompt reads add no egress beyond LiteLLM.
+Change the prompt version or environment in the colonist config, not in this agent entry.
 
 The entry for this colonist, with the field values taken from the served card:
 
@@ -214,6 +237,11 @@ whole `litellm` namespace) and `host`, and egress only to LiteLLM (4000), the in
 service (4318, when tracing is configured), and cluster DNS. There is no general internet egress.
 The LiteLLM and Lens selectors match the consumer's real pod labels; adjust them if the consumer
 runs those services under different names or labels.
+
+A `prompt.url` adds the prompt host to egress. Add one rule for that exact host and port, for
+example `toFQDNs.matchName: cloud.langfuse.com` on 443, or endpoint labels for a self-hosted
+Langfuse. Never broaden the policy to `toEntities: world`; `pnpm colonist config explain` prints the
+destination as `host:port`.
 
 ## Running more than one colonist
 
