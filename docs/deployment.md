@@ -183,6 +183,27 @@ The network policy is static and mirrors what capabilities can need
 - Lens on TCP 4318 is allowed for trace export; DNS to the cluster resolver on 53.
 - There is no general internet egress. A destination only LiteLLM knows about is reached by
   LiteLLM, not by the colonist.
+- A `prompt.url` source adds exactly its own origin. With Langfuse Cloud, add one Cilium rule for
+  that hostname on 443; do not widen the base policy to `toEntities: world` or a general FQDN
+  wildcard. `config explain` prints the same destination as `host:port`.
+
+For a Langfuse prompt source at `https://cloud.langfuse.com`, the colonist policy gains one narrow
+egress rule and the DNS visibility that an FQDN destination requires:
+
+```yaml
+egress:
+  - toFQDNs:
+      - matchName: cloud.langfuse.com
+    toPorts:
+      - ports:
+          - port: "443"
+            protocol: TCP
+```
+
+The cluster's DNS proxy or Cilium FQDN cache must be allowed to resolve that name. A self-hosted
+Langfuse is selected by endpoint labels like the LiteLLM rule instead of `toFQDNs`. In both cases
+the rule is specific to the configured prompt host, not general internet access. `config explain`
+prints `Prompt egress: cloud.langfuse.com:443.` for the snippet above.
 
 When a capability declares new egress (a future memory or MCP backend), the consumer must add the
 matching Cilium rule. The manifests are hand-written; nothing generates them from the capability

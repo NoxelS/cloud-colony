@@ -233,6 +233,11 @@ service (4318, when tracing is configured), and cluster DNS. There is no general
 The LiteLLM and Lens selectors match the consumer's real pod labels; adjust them if the consumer
 runs those services under different names or labels.
 
+A `prompt.url` adds the prompt host to egress. Add one rule for that exact host and port, for
+example `toFQDNs.matchName: cloud.langfuse.com` on 443, or endpoint labels for a self-hosted
+Langfuse. Never broaden the policy to `toEntities: world`; `pnpm colonist config explain` prints the
+destination as `host:port`.
+
 ## Running more than one colonist
 
 The base ships one colonist instance: every resource is named `colonist` (rendered

@@ -49,6 +49,9 @@ export function createTextGenerator(
         ...(snapshot.version === undefined
           ? {}
           : { "cloud_colony.prompt.version": snapshot.version }),
+        ...(snapshot.environment === undefined
+          ? {}
+          : { "cloud_colony.prompt.environment": snapshot.environment }),
       });
       const conversation = await harness.root(context, {
         agent: {

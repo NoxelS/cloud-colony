@@ -9,6 +9,8 @@ export const OPERATOR_SECTION = "operator";
 
 export const DEFAULT_PROMPT_MAX_BYTES = 32 * 1024;
 export const MAX_PROMPT_MAX_BYTES = 64 * 1024;
+export const DEFAULT_PROMPT_TIMEOUT_MS = 5_000;
+export const MAX_PROMPT_TIMEOUT_MS = 30_000;
 
 export type PromptSourceKind = "none" | "file" | "url" | "litellm";
 
@@ -82,6 +84,23 @@ export function composePrompt(prompt: Pick<PromptSnapshot, "base" | "operator">)
 /** SHA-256 of the prompt text, hex encoded. Used for telemetry, never for authentication. */
 export function promptDigest(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+/**
+ * Normalize overlay text from any source. A leading BOM is not content, line endings must not
+ * change the digest by platform, and a whitespace-only overlay is a configuration error rather
+ * than an invisible no-op.
+ */
+export function normalizeOperatorText(
+  text: string,
+  label: string,
+  hint = "Add operator instructions or remove the prompt source.",
+): string {
+  const normalized = text.replace(/^\uFEFF/u, "").replace(/\r\n?/gu, "\n");
+  if (normalized.trim().length === 0) {
+    throw new Error(`${label}: is empty. ${hint}`);
+  }
+  return normalized;
 }
 
 /** Freeze the base and the current overlay into one snapshot with a digest of the rendered prompt. */

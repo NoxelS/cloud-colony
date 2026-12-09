@@ -18,11 +18,13 @@ const modelId = process.env.SMOKE_MODEL_ID ?? "qwen4-35b-a3b";
 // appended after the base prompt instead of replacing it.
 const operatorOverlay = "OPERATOR OVERLAY: You are a careful colonist.";
 let expectedOperator = process.env.SMOKE_PROMPT_EXPECT;
+const langfusePublicKey = "pk-smoke";
+const langfuseSecretKey = "sk-smoke";
 let requests = 0;
 const traceSpans = [];
 const { promise: exported, resolve: finishExport } = Promise.withResolvers();
 const server = createServer(async (request, response) => {
-  if (mode === "trace" && request.url === "/v1/traces") {
+  if ((mode === "trace" || mode === "langfuse") && request.url === "/v1/traces") {
     assert.equal(request.method, "POST");
     assert.equal(request.headers.authorization, "Bearer smoke-test-tracing-key");
     let body = "";
@@ -39,6 +41,18 @@ const server = createServer(async (request, response) => {
       finishExport();
     }
     response.end("{}");
+    return;
+  }
+  if (request.url?.startsWith("/api/public/v2/prompts/roleplay")) {
+    assert.equal(request.method, "GET");
+    assert.equal(
+      request.headers.authorization,
+      `Basic ${Buffer.from(`${langfusePublicKey}:${langfuseSecretKey}`).toString("base64")}`,
+    );
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(
+      JSON.stringify({ name: "roleplay", version: 7, type: "text", prompt: operatorOverlay }),
+    );
     return;
   }
   requests += 1;
@@ -112,13 +126,25 @@ const env = {
   // The advertised origin is asserted from the config this fixture writes, so an inherited
   // override must not leak in. COLONIST_CONFIG is load-bearing: the container mounts one.
   COLONIST_BASE_URL: undefined,
-  ...(mode === "trace" && {
+  ...((mode === "trace" || mode === "langfuse") && {
     LENS_OTLP_ENDPOINT: `${baseUrl}/traces`,
     LITELLM_TRACING_KEY: "smoke-test-tracing-key",
   }),
 };
 const advertisedUrl = "http://colonist.example.test:8080/";
-function configText({ port, advertise, promptFile }) {
+function configText({ port, advertise, promptFile, promptUrl }) {
+  const prompt = promptFile
+    ? `prompt:\n  file: ${promptFile}\n  maxBytes: 32768\n`
+    : promptUrl
+      ? `prompt:
+  url: ${promptUrl}
+  format: langfuse
+  basicAuth:
+    username: ${langfusePublicKey}
+    password: ${langfuseSecretKey}
+  timeoutMs: 1000
+`
+      : "";
   return `apiVersion: cloud-colony/v1
 kind: Colonist
 metadata:
@@ -130,9 +156,7 @@ model:
   name: Qwen 4 35B A3B
 server:
   port: ${port}
-${advertise ? `  baseUrl: ${advertisedUrl}\n` : ""}${
-  promptFile ? `prompt:\n  file: ${promptFile}\n  maxBytes: 32768\n` : ""
-}`;
+${advertise ? `  baseUrl: ${advertisedUrl}\n` : ""}${prompt}`;
 }
 
 // The container check bind-mounts the config and sets COLONIST_CONFIG, so the fixture must use
@@ -159,6 +183,15 @@ try {
     delete env.LITELLM_BASE_URL;
     delete env.LITELLM_API_KEY;
     childArgs.push("--env-file=.env");
+  } else if (mode === "langfuse") {
+    // The mock Langfuse endpoint is the prompt source; tracing is enabled for the same run so
+    // the exported root spans can be checked for the prompt source and version.
+    directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
+    const configPath = join(directory, "colonist.yaml");
+    const promptUrl = `http://127.0.0.1:${address.port}/api/public/v2/prompts/roleplay?label=production`;
+    await writeFile(configPath, configText({ port: 0, advertise: false, promptUrl }));
+    env.COLONIST_CONFIG = configPath;
+    expectedOperator = operatorOverlay;
   } else if (mode === "prompt") {
     // The overlay path is relative to the config file, so it must resolve beside colonist.yaml.
     directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
@@ -278,7 +311,7 @@ try {
       assert.notEqual(replies[0].result.message.messageId, replies[1].result.message.messageId);
       assert.equal(requests, mode === "reject" ? 3 : 2);
     }
-    if (mode === "trace") {
+    if (mode === "trace" || mode === "langfuse") {
       await Promise.race([
         exported,
         exited.then(() => assert.fail("Agent exited before exporting both greeting traces")),
@@ -299,11 +332,23 @@ try {
         assert.match(systemPrompt, /^# Colonist\n\nYou are the colonist `colonist`\./u);
         assert.match(systemPrompt, /Returns a model-generated greeting\./u);
         assert.match(systemPrompt, /## Runtime rules/u);
-        assert.ok(!systemPrompt.includes("OPERATOR OVERLAY"));
+        if (mode === "langfuse") {
+          assert.ok(systemPrompt.endsWith(operatorOverlay));
+        } else {
+          assert.ok(!systemPrompt.includes("OPERATOR OVERLAY"));
+        }
         const promptSource = root.attributes.find(
           ({ key }) => key === "cloud_colony.prompt.source",
         );
-        assert.equal(promptSource.value.stringValue, "none");
+        assert.equal(promptSource.value.stringValue, mode === "langfuse" ? "url" : "none");
+        const promptVersion = root.attributes.find(
+          ({ key }) => key === "cloud_colony.prompt.version",
+        );
+        if (mode === "langfuse") {
+          assert.equal(promptVersion.value.intValue, "7");
+        } else {
+          assert.equal(promptVersion, undefined);
+        }
         const promptDigest = root.attributes.find(
           ({ key }) => key === "cloud_colony.prompt.digest",
         );

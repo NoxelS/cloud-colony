@@ -134,7 +134,13 @@ it("resolves a relative prompt file beside the config file", () => {
 it("builds the file source the config names", () => {
   const source = createPromptSource({
     configFile: "/etc/colonist/colonist.yaml",
-    prompt: { file: "prompts/roleplay.md", maxBytes: 100, refreshSeconds: 0 },
+    prompt: {
+      file: "prompts/roleplay.md",
+      format: "text",
+      timeoutMs: 5000,
+      maxBytes: 100,
+      refreshSeconds: 0,
+    },
     env: {},
   });
   expect(source).toBeInstanceOf(FilePromptSource);

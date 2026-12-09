@@ -4,10 +4,13 @@ import type { PromptConfig } from "../config/schema.js";
 import {
   createPromptSnapshot,
   DEFAULT_PROMPT_MAX_BYTES,
+  normalizeOperatorText,
   type OperatorPrompt,
   type PromptSnapshot,
   type PromptSourceKind,
 } from "./prompt.js";
+import { type PromptHttpConfig, promptAuthHeaders, TextPromptSource } from "./prompt-http.js";
+import { LangfusePromptSource } from "./prompt-langfuse.js";
 
 /** One place an operator overlay can be loaded from. Implementations differ only in transport. */
 export interface PromptSource {
@@ -68,14 +71,14 @@ export class FilePromptSource implements PromptSource {
         `prompt.file ${this.path}: is not valid UTF-8. Save the overlay as UTF-8 text.`,
       );
     }
-    // A leading BOM is not prompt content; line endings must not change the digest by platform.
-    text = text.replace(/^\uFEFF/u, "").replace(/\r\n?/gu, "\n");
-    if (text.trim().length === 0) {
-      throw new Error(
-        `prompt.file ${this.path}: is empty. Add operator instructions or remove prompt.file.`,
-      );
-    }
-    return { text, source: "file" };
+    return {
+      text: normalizeOperatorText(
+        text,
+        `prompt.file ${this.path}`,
+        "Add operator instructions or remove prompt.file.",
+      ),
+      source: "file",
+    };
   }
 }
 
@@ -93,6 +96,17 @@ export function createPromptSource(options: PromptSourceOptions): PromptSource {
       resolvePromptFile(options.configFile, options.prompt.file),
       options.prompt.maxBytes,
     );
+  }
+  if (options.prompt.url !== undefined) {
+    const http: PromptHttpConfig = {
+      url: options.prompt.url,
+      headers: promptAuthHeaders(options.prompt),
+      maxBytes: options.prompt.maxBytes,
+      timeoutMs: options.prompt.timeoutMs,
+    };
+    return options.prompt.format === "langfuse"
+      ? new LangfusePromptSource(http)
+      : new TextPromptSource(http);
   }
   throw new Error("prompt: exactly one prompt source is required.");
 }

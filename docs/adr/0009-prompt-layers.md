@@ -73,3 +73,36 @@ the resolved path; they do not read the content.
   template language and has no access to runtime state.
 - The prompt digest changes whenever the base or overlay changes, which makes a rollback visible in
   telemetry even when the model name is unchanged.
+
+## Addendum: HTTP(S) and Langfuse prompt sources
+
+The operator overlay can also come from an HTTP(S) URL. The `url` source is fetched once at boot
+and, when `refreshSeconds > 0`, reloaded on the same store used by the file source. A failed reload
+keeps the last known good prompt.
+
+```yaml
+prompt:
+  url: https://cloud.langfuse.com/api/public/v2/prompts/colonist-roleplay?label=production
+  format: langfuse
+  basicAuth:
+    username: ${LANGFUSE_PUBLIC_KEY}
+    password: ${LANGFUSE_SECRET_KEY}
+  maxBytes: 32768
+  timeoutMs: 5000
+  refreshSeconds: 300
+```
+
+- One shared HTTP transport owns the request timeout (default 5s, cap 30s), the raw byte cap, and
+  the redirect policy. Redirects are refused rather than followed, because the configured URL is
+  also the destination the cluster's egress policy allows.
+- `format: text` reads the response body. `format: langfuse` reads `GET
+  /api/public/v2/prompts/{name}` with Basic auth and requires a string `prompt`; a chat prompt
+  (an array of messages) is rejected with an actionable error.
+- `basicAuth` is sugar for `Authorization: Basic base64(username:password)`. Generic `headers`
+  covers bearer and custom auth. The schema rejects both forms of auth at once.
+- `url` must be HTTP(S), with no credentials in the URL and no fragment. `config explain` prints the
+  prompt egress as `host:port` and masks basic-auth and header values.
+- Langfuse is used here only as a prompt store. This repository does not export traces to Langfuse.
+
+The deployment adds a narrow Cilium egress rule for the Langfuse endpoint; the base policy is not
+widened to general internet egress.
