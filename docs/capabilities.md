@@ -4,10 +4,10 @@ A capability is one optional power a colonist can enable in config: peer delegat
 tool calling, and MCP later. Each capability owns its config schema, its secrets, its egress, its
 card contributions, and its implementation. The runtime only knows the contract.
 
-The contract lives in [`src/runtime/capabilities/contract.ts`](../src/runtime/capabilities/contract.ts).
-`src/runtime/capabilities/schema.ts` derives the config vocabulary from it and
-`src/runtime/capabilities/compose.ts` enables what the config names. Peer delegation is
-implemented in `src/runtime/capabilities/peers/`.
+The contract lives in [`src/runtime/utils/contract.ts`](../src/runtime/utils/contract.ts).
+`src/runtime/utils/schema.ts` derives the config vocabulary from it and
+`src/runtime/utils/compose.ts` enables what the config names. Capability implementations live under
+`src/runtime/capabilities/<id>/`; peer delegation is in `src/runtime/capabilities/peers/`.
 
 ## The four ids
 
@@ -31,7 +31,7 @@ work.
 
    ```ts
    import { z } from "zod";
-   import type { Capability } from "../contract.js";
+   import type { Capability } from "../../utils/contract.js";
 
    export const memoryBlock = z.object({ namespace: z.string().min(1) }).strict();
 
@@ -45,8 +45,8 @@ work.
    ```
 
 2. **Register the id.** Add the literal to `CapabilityId` and to `capabilityIds` in
-   `contract.ts`. `capabilityIds` is the single source of the config vocabulary and the composition
-   order; a new id becomes a valid config key automatically.
+   `src/runtime/utils/contract.ts`. `capabilityIds` is the single source of the config vocabulary
+   and the composition order; a new id becomes a valid config key automatically.
 
 3. **Register the entry.** Add it to `entries` in the same file, with a manifest and a factory:
 

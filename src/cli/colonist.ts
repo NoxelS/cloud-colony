@@ -1,9 +1,9 @@
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { toJSONSchema } from "zod";
-import { compose } from "../runtime/capabilities/compose.js";
 import { type InterpolationRecord, loadConfigDetail } from "../runtime/config/load.js";
 import { colonistSchema } from "../runtime/config/schema.js";
+import { compose } from "../runtime/utils/compose.js";
 
 const REDACTED = "***";
 

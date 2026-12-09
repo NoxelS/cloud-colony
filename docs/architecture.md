@@ -13,7 +13,8 @@ Agent-agnostic code:
 | Path            | Responsibility                                                                                                       |
 | --------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `config/`       | Read the YAML, interpolate `${VAR}`, apply the environment override, validate against the `cloud-colony/v1` schema.  |
-| `capabilities/` | The capability contract, the registry, per-capability config schemas, composition, and the `peers` implementation.   |
+| `capabilities/` | Per-capability modules. `peers/` ships today; `memory/`, `mcp/`, and `tools/` arrive as they are implemented.        |
+| `utils/`        | The capability contract and registry, the config schema derived from it, composition, and shared URL helpers.        |
 | `a2a/`          | Build the agent card, translate A2A requests, run the JSON-RPC server, serve the card and the health probes.         |
 | `llm/`          | Build the LiteLLM model from `model.id`/`model.name` and run one pi-durable conversation per request.                |
 | `telemetry/`    | Export spans to Lens over OTLP when tracing is configured.                                                           |
@@ -21,12 +22,14 @@ Agent-agnostic code:
 
 ### `src/runtime/capabilities/` — the capability layer
 
-A capability is one optional power a colonist can enable. It lives under `runtime/` because the
-composition is runtime code, but it is a separate seam: each capability ships a manifest and a
-factory, and the runtime never knows a capability's internals. `contract.ts` is the registry,
-`schema.ts` derives the config vocabulary from it, and `compose.ts` enables what the config names.
-The module also holds the shipped `peers` capability. [capabilities](capabilities.md) is the
-authoring guide.
+A capability is one optional power a colonist can enable. Each capability is a module under
+`src/runtime/capabilities/<id>/` that ships a config schema, a manifest, and a factory; the runtime
+never knows a capability's internals. `peers/` is the only module implemented today. `memory/`,
+`mcp/`, and `tools/` are declared ids whose modules have not shipped, so enabling one fails closed.
+
+The shared plumbing lives in `src/runtime/utils/`: `contract.ts` is the registry, `schema.ts`
+derives the config vocabulary from it, `compose.ts` enables what the config names, and `origin.ts`
+validates HTTP(S) origins. [capabilities](capabilities.md) is the authoring guide.
 
 ### `src/agents/colonist/` — the entrypoint
 

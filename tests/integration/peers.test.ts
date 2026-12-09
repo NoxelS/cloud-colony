@@ -4,9 +4,9 @@ import { buildAgentCard } from "../../src/runtime/a2a/card.js";
 import { createTextMessageHandler } from "../../src/runtime/a2a/executor.js";
 import { startA2aServer } from "../../src/runtime/a2a/server.js";
 import { createMessageReply, withPeerSkills } from "../../src/runtime/bootstrap.js";
-import { type Composition, compose } from "../../src/runtime/capabilities/compose.js";
 import type { PeersCapability } from "../../src/runtime/capabilities/peers/directory.js";
 import { parseConfig } from "../../src/runtime/config/load.js";
+import { type Composition, compose } from "../../src/runtime/utils/compose.js";
 
 // A colonist that may delegate to `hello-world` through the LiteLLM gateway.
 const base = `apiVersion: cloud-colony/v1

@@ -6,9 +6,9 @@ import { z } from "zod";
 import { buildAgentCard } from "../../src/runtime/a2a/card.js";
 import { createTextMessageHandler } from "../../src/runtime/a2a/executor.js";
 import { startA2aServer } from "../../src/runtime/a2a/server.js";
-import { compose } from "../../src/runtime/capabilities/compose.js";
-import type { CapabilityEntry, CapabilityId } from "../../src/runtime/capabilities/contract.js";
 import { loadConfig, parseConfig } from "../../src/runtime/config/load.js";
+import { compose } from "../../src/runtime/utils/compose.js";
+import type { CapabilityEntry, CapabilityId } from "../../src/runtime/utils/contract.js";
 
 // The test file sits in tests/contract/, so the repository root is three levels up.
 const root = fileURLToPath(new URL("../../", import.meta.url));
