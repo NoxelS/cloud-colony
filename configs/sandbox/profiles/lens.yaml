@@ -1,0 +1,26 @@
+# Example Lens provider profile. Use it with the policy that allows Lens egress. The supervisor
+# supplies LITELLM_TRACING_KEY as a placeholder and substitutes the real key only for trace export.
+id: colony-lens
+display_name: Lens
+description: OTLP/HTTP trace export for one colonist
+category: other
+credentials:
+  - name: tracing_key
+    description: Lens ingestion key, supplied to the sandbox as a placeholder
+    env_vars:
+      - LITELLM_TRACING_KEY
+    required: true
+    auth_style: bearer
+    header_name: authorization
+endpoints:
+  - host: lens.lens.svc.cluster.local
+    port: 4318
+    path: /v1/traces
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow:
+          method: POST
+          path: /v1/traces
+binaries:
+  - /usr/local/bin/node

@@ -1,0 +1,36 @@
+# Example LiteLLM provider profile. The supervisor supplies LITELLM_API_KEY as a placeholder and
+# substitutes the real key only for these hosts, ports, and operations.
+id: colony-litellm
+display_name: LiteLLM
+description: Model, prompt-hub, and peer traffic through the colony LiteLLM gateway
+category: inference
+inference_capable: true
+credentials:
+  - name: api_key
+    description: LiteLLM virtual key, supplied to the sandbox as a placeholder
+    env_vars:
+      - LITELLM_API_KEY
+    required: true
+    auth_style: bearer
+    header_name: authorization
+endpoints:
+  - host: litellm.litellm.svc.cluster.local
+    port: 4000
+    path: /**
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow:
+          method: POST
+          path: /v1/**
+      - allow:
+          method: GET
+          path: /v1/**
+      - allow:
+          method: GET
+          path: /prompts/**
+      - allow:
+          method: POST
+          path: /a2a/**
+binaries:
+  - /usr/local/bin/node

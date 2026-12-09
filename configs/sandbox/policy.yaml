@@ -1,0 +1,42 @@
+# Example sandbox policy for a cluster colonist. The setup can generate the same shape from
+# LITELLM_BASE_URL and LENS_OTLP_ENDPOINT; pass this file with --policy when the destinations are
+# declared in Git. LiteLLM is not listed here: an attached provider profile contributes its own
+# endpoint, path, and credential binding to the effective policy.
+version: 1
+
+filesystem_policy:
+  include_workdir: true
+  read_only:
+    - /bin
+    - /sbin
+    - /usr
+    - /usr/local
+    - /lib
+    - /lib64
+    - /etc
+    - /app
+    - /proc
+    - /dev/urandom
+    - /var/log
+  read_write:
+    - /sandbox
+    - /tmp
+    - /dev/null
+
+landlock:
+  compatibility: best_effort
+
+network_policies:
+  lens:
+    name: lens-otlp
+    endpoints:
+      - host: lens.lens.svc.cluster.local
+        port: 4318
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: POST
+              path: /v1/traces
+    binaries:
+      - path: /usr/local/bin/node

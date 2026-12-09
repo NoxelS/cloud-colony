@@ -27,7 +27,8 @@
     "check:infra": "node scripts/lint-infra.mjs",
     "check:deploy": "node scripts/deploy-check.mjs",
     "check:container": "node scripts/container-check.mjs",
-    "colonist": "tsx src/cli/colonist.ts"
+    "check:sandbox": "node --env-file-if-exists=.env scripts/sandbox-check.mjs",
+    "colonist": "tsx --env-file-if-exists=.env src/cli/colonist.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.2",

@@ -21,17 +21,24 @@ server:
   port: 0
 `;
 
-it.each(["success", "dotenv", "reject", "client", "trace", "prompt", "langfuse", "litellm"])(
-  "serves A2A requests with a mock LiteLLM endpoint: %s",
-  async (mode) => {
-    const result = await execFileAsync(process.execPath, ["tests/fixtures/colonist.mjs", mode], {
-      cwd: root,
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-    expect(result.stderr).toBe("");
-  },
-);
+it.each([
+  "success",
+  "dotenv",
+  "reject",
+  "client",
+  "trace",
+  "prompt",
+  "langfuse",
+  "litellm",
+  "inline",
+])("serves A2A requests with a mock LiteLLM endpoint: %s", async (mode) => {
+  const result = await execFileAsync(process.execPath, ["tests/fixtures/colonist.mjs", mode], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  expect(result.stderr).toBe("");
+});
 
 it("boots and serves with a model.id LiteLLM does not expose", async () => {
   // The mock accepts any model, so this proves boot and the request path never validate the alias.
@@ -56,6 +63,7 @@ it("fails boot with one line when the prompt file is missing", () => {
       env: {
         ...process.env,
         COLONIST_CONFIG: configPath,
+        COLONIST_CONFIG_B64: undefined,
         LITELLM_BASE_URL: "http://127.0.0.1:1/v1",
         LITELLM_API_KEY: "test-key",
         COLONIST_BASE_URL: undefined,
@@ -74,6 +82,30 @@ it("fails boot with one line when the prompt file is missing", () => {
   }
 });
 
+it("fails boot when a file prompt arrives through inline config", () => {
+  const source = `${config}prompt:\n  file: roleplay.md\n`;
+  const result = spawnSync(process.execPath, ["dist/agents/colonist/index.js"], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      COLONIST_CONFIG: undefined,
+      COLONIST_CONFIG_B64: Buffer.from(source, "utf8").toString("base64"),
+      LITELLM_BASE_URL: "http://127.0.0.1:1/v1",
+      LITELLM_API_KEY: "test-key",
+      COLONIST_BASE_URL: undefined,
+    },
+    timeout: 5_000,
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.signal).toBeNull();
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toBe(
+    "prompt.file needs a config file, but COLONIST_CONFIG_B64 provides none. Use prompt.url or prompt.litellm, or set COLONIST_CONFIG to a mounted file.\n",
+  );
+});
+
 it("fails boot with one line when the prompt URL is unreachable", () => {
   const directory = mkdtempSync(join(tmpdir(), "cloud-colony-smoke-prompt-url-"));
   try {
@@ -88,6 +120,7 @@ it("fails boot with one line when the prompt URL is unreachable", () => {
       env: {
         ...process.env,
         COLONIST_CONFIG: configPath,
+        COLONIST_CONFIG_B64: undefined,
         LITELLM_BASE_URL: "http://127.0.0.1:1/v1",
         LITELLM_API_KEY: "test-key",
         COLONIST_BASE_URL: undefined,
@@ -131,6 +164,7 @@ it.each([
         env: {
           ...process.env,
           COLONIST_CONFIG: configPath,
+          COLONIST_CONFIG_B64: undefined,
           LITELLM_BASE_URL: baseUrl,
           LITELLM_API_KEY: apiKey,
           // An exported override would change the advertised origin these cases assert.

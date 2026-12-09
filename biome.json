@@ -9,6 +9,7 @@
     "ignoreUnknown": true,
     "includes": [
       "**",
+      "!.agents",
       "!tests/contract/card.golden.json",
       "!tests/contract/card.contributed.golden.json"
     ]

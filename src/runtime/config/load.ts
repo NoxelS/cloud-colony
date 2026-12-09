@@ -5,7 +5,14 @@ import { type ColonistConfig, colonistSchema, describeConfigIssues } from "./sch
 
 export type { ColonistConfig };
 
+/**
+ * OpenShell limits one sandbox environment value to 8 KiB. The YAML is base64-encoded because an
+ * environment value cannot contain a newline, so this is the encoded length that matters.
+ */
+export const MAX_INLINE_CONFIG_B64_BYTES = 8 * 1024;
+
 const interpolation = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
+const base64 = /^[A-Za-z0-9+/]*={0,2}$/u;
 
 function interpolate(name: string, env: NodeJS.ProcessEnv): string {
   const replacement = env[name];
@@ -165,6 +172,15 @@ function applyBaseUrl(value: unknown, env: NodeJS.ProcessEnv): unknown {
   return { ...record, server: { ...(server as Record<string, unknown>), baseUrl: origin } };
 }
 
+/**
+ * Where the config comes from. A file wins over the inline variable when both are set, so an
+ * operator can override a sandbox's baked environment without editing it. Inline input exists
+ * because OpenShell has no ConfigMap mount: the encoded config arrives as one environment value.
+ */
+export type ConfigSource =
+  | { readonly kind: "file"; readonly path: string }
+  | { readonly kind: "inline"; readonly source: string };
+
 export function resolveConfigPath(argv: string[], env: NodeJS.ProcessEnv): string | undefined {
   const flagIndex = argv.indexOf("--config");
   if (flagIndex !== -1) {
@@ -180,6 +196,77 @@ export function resolveConfigPath(argv: string[], env: NodeJS.ProcessEnv): strin
   return fromEnv ? fromEnv : undefined;
 }
 
+/**
+ * Resolve the config source with the same precedence the runtime has always used, plus the inline
+ * fallback: `--config`, then `COLONIST_CONFIG`, then `COLONIST_CONFIG_B64`.
+ */
+export function resolveConfigSource(
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+): ConfigSource | undefined {
+  const file = resolveConfigPath(argv, env);
+  if (file) return { kind: "file", path: isAbsolute(file) ? file : resolve(file) };
+  const inline = env.COLONIST_CONFIG_B64?.trim();
+  return inline ? { kind: "inline", source: inline } : undefined;
+}
+
+export function configSourceLabel(source: ConfigSource): string {
+  return source.kind === "file" ? source.path : "COLONIST_CONFIG_B64";
+}
+
+/**
+ * Decode the inline config. Validation is strict because a permissive base64 decoder would turn a
+ * typo into a different document instead of an error the operator can act on.
+ */
+export function decodeInlineConfig(value: string): string {
+  const encoded = value.trim();
+  if (encoded.length === 0) {
+    throw new Error(
+      "COLONIST_CONFIG_B64 is empty. Remove it or set it to the base64-encoded colonist YAML.",
+    );
+  }
+  if (encoded.length > MAX_INLINE_CONFIG_B64_BYTES) {
+    throw new Error(
+      `COLONIST_CONFIG_B64 is ${encoded.length} bytes; OpenShell limits one environment value to ${MAX_INLINE_CONFIG_B64_BYTES} bytes. Shorten the config or deliver it through a mounted file.`,
+    );
+  }
+  if (encoded.length % 4 !== 0 || !base64.test(encoded)) {
+    throw new Error(
+      "COLONIST_CONFIG_B64 is not valid base64. Encode the YAML with `base64 -w0` (or `base64 | tr -d '\\n'` on macOS).",
+    );
+  }
+  const bytes = Buffer.from(encoded, "base64");
+  // Re-encoding catches non-canonical input that Node would otherwise accept silently.
+  if (bytes.toString("base64") !== encoded) {
+    throw new Error(
+      "COLONIST_CONFIG_B64 is not canonical base64. Encode the YAML with `base64 -w0` (or `base64 | tr -d '\\n'` on macOS).",
+    );
+  }
+  let source: string;
+  try {
+    source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error(
+      "COLONIST_CONFIG_B64 does not decode to UTF-8 text. Re-encode the YAML file as UTF-8.",
+    );
+  }
+  if (source.trim().length === 0) {
+    throw new Error(
+      "COLONIST_CONFIG_B64 decodes to an empty document. Set it to the base64-encoded colonist YAML.",
+    );
+  }
+  return source;
+}
+
+/** Parse whichever source was resolved. The error prefix is the source, not a temp path. */
+export function loadConfigSource(
+  source: ConfigSource,
+  env: NodeJS.ProcessEnv = process.env,
+): ParseResult {
+  if (source.kind === "file") return loadConfigDetail(source.path, env);
+  return parseConfigDetail("COLONIST_CONFIG_B64", decodeInlineConfig(source.source), env);
+}
+
 export function loadConfig(file: string, env: NodeJS.ProcessEnv = process.env): ColonistConfig {
   return parseConfig(file, readSource(file), env);
 }
@@ -192,7 +279,7 @@ export function configPath(argv: string[], env: NodeJS.ProcessEnv): string {
   const value = resolveConfigPath(argv, env);
   if (!value) {
     throw new Error(
-      "No colonist config found. Set COLONIST_CONFIG to the YAML path or pass --config <path>, for example configs/colonist.yaml.",
+      "No colonist config found. Set COLONIST_CONFIG to the YAML path, set COLONIST_CONFIG_B64 to the base64-encoded YAML, or pass --config <path>, for example configs/colonist.yaml.",
     );
   }
   return isAbsolute(value) ? value : resolve(value);
