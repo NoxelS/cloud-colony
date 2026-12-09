@@ -137,6 +137,11 @@ The operator adjusts two things by hand: the top-level `url` (the colonist's in-
 which the proxy rewrites on the way out) and `protocolVersion`. Every other field is copied from
 the served card.
 
+If a colonist uses `prompt.litellm`, it reads `GET /prompts/{promptId}` at the proxy root with the
+same `LITELLM_API_KEY`. Pinned LiteLLM 1.110.x requires proxy-admin view for that endpoint; a key
+with only `metadata.prompts` is rejected with 403. Prompt reads add no egress beyond LiteLLM.
+Change the prompt version or environment in the colonist config, not in this agent entry.
+
 The entry for this colonist, with the field values taken from the served card:
 
 ```yaml

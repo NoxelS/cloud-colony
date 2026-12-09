@@ -119,6 +119,29 @@ function printPromptSummary(
     console.log(`Prompt egress: ${egress.host}:${egress.port}.`);
     return;
   }
+  if (prompt.litellm !== undefined) {
+    const { promptId, version, environment } = prompt.litellm;
+    const selection = [
+      version === undefined ? "" : `v${version}`,
+      environment === undefined ? "" : environment,
+    ].filter(Boolean);
+    console.log(
+      `Prompt: litellm ${promptId}${selection.length === 0 ? "" : ` (${selection.join(", ")})`} (timeout ${prompt.timeoutMs}ms, refresh ${refresh}).`,
+    );
+    // The prompt endpoint lives at the LiteLLM origin, which is already baseline egress.
+    const baseUrl = process.env.LITELLM_BASE_URL?.trim();
+    if (baseUrl) {
+      try {
+        const egress = promptEgress(baseUrl);
+        console.log(`Prompt egress: ${egress.host}:${egress.port}.`);
+        return;
+      } catch {
+        // Fall through to the baseline line; boot reports the invalid URL.
+      }
+    }
+    console.log("Prompt egress: none beyond LiteLLM.");
+    return;
+  }
   // The schema requires exactly one source, so this is unreachable for a parsed config.
   console.log("Prompt: base only.");
 }

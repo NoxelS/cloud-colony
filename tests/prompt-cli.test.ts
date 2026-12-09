@@ -108,3 +108,40 @@ it("keeps config check offline for a prompt file and a prompt URL", () => {
   expect(url.status).toBe(0);
   expect(url.stdout).toBe(`${urlConfig}: valid colonist config.\n`);
 });
+
+it("explains a LiteLLM prompt and its baseline egress", () => {
+  const config = write(
+    "litellm.yaml",
+    `${base}prompt:
+  litellm:
+    promptId: colonist-roleplay
+    version: 3
+    environment: production
+  timeoutMs: 1000
+  refreshSeconds: 300
+`,
+  );
+  const result = runCli(["config", "explain", config], {
+    LITELLM_BASE_URL: "http://litellm.litellm.svc.cluster.local:4000/v1",
+    LITELLM_API_KEY: "sk-do-not-print",
+  });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain("Prompt: litellm colonist-roleplay (v3, production)");
+  expect(result.stdout).toContain("Prompt egress: litellm.litellm.svc.cluster.local:4000.");
+  expect(result.stdout).not.toContain("sk-do-not-print");
+  expect(result.stderr).toBe("");
+});
+
+it("reports no extra egress for a LiteLLM prompt without an environment", () => {
+  const config = write(
+    "litellm.yaml",
+    `${base}prompt:\n  litellm:\n    promptId: colonist-roleplay\n`,
+  );
+  const result = runCli(["config", "explain", config], {
+    LITELLM_BASE_URL: undefined,
+    LITELLM_API_KEY: undefined,
+  });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain("Prompt egress: none beyond LiteLLM.");
+  expect(result.stderr).toBe("");
+});

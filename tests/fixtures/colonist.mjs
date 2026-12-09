@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const mode = process.argv[2] ?? "success";
+const traced = mode === "trace" || mode === "langfuse" || mode === "litellm";
 const entrypoint = resolve("dist/agents/colonist/index.js");
 const agentId = "colonist";
 const apiKey = "smoke-test-key";
@@ -24,7 +25,7 @@ let requests = 0;
 const traceSpans = [];
 const { promise: exported, resolve: finishExport } = Promise.withResolvers();
 const server = createServer(async (request, response) => {
-  if ((mode === "trace" || mode === "langfuse") && request.url === "/v1/traces") {
+  if (traced && request.url === "/v1/traces") {
     assert.equal(request.method, "POST");
     assert.equal(request.headers.authorization, "Bearer smoke-test-tracing-key");
     let body = "";
@@ -41,6 +42,18 @@ const server = createServer(async (request, response) => {
       finishExport();
     }
     response.end("{}");
+    return;
+  }
+  if (request.url === "/prompts/colonist-roleplay.v3?environment=production") {
+    assert.equal(request.method, "GET");
+    assert.equal(request.headers.authorization, `Bearer ${apiKey}`);
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(
+      JSON.stringify({
+        prompt_spec: { version: 3, environment: "production", litellm_params: {} },
+        raw_prompt_template: { content: operatorOverlay },
+      }),
+    );
     return;
   }
   if (request.url?.startsWith("/api/public/v2/prompts/roleplay")) {
@@ -126,13 +139,13 @@ const env = {
   // The advertised origin is asserted from the config this fixture writes, so an inherited
   // override must not leak in. COLONIST_CONFIG is load-bearing: the container mounts one.
   COLONIST_BASE_URL: undefined,
-  ...((mode === "trace" || mode === "langfuse") && {
+  ...(traced && {
     LENS_OTLP_ENDPOINT: `${baseUrl}/traces`,
     LITELLM_TRACING_KEY: "smoke-test-tracing-key",
   }),
 };
 const advertisedUrl = "http://colonist.example.test:8080/";
-function configText({ port, advertise, promptFile, promptUrl }) {
+function configText({ port, advertise, promptFile, promptUrl, litellmPrompt }) {
   const prompt = promptFile
     ? `prompt:\n  file: ${promptFile}\n  maxBytes: 32768\n`
     : promptUrl
@@ -144,7 +157,14 @@ function configText({ port, advertise, promptFile, promptUrl }) {
     password: ${langfuseSecretKey}
   timeoutMs: 1000
 `
-      : "";
+      : litellmPrompt
+        ? `prompt:
+  litellm:
+    promptId: colonist-roleplay
+    version: 3
+    environment: production
+`
+        : "";
   return `apiVersion: cloud-colony/v1
 kind: Colonist
 metadata:
@@ -183,6 +203,14 @@ try {
     delete env.LITELLM_BASE_URL;
     delete env.LITELLM_API_KEY;
     childArgs.push("--env-file=.env");
+  } else if (mode === "litellm") {
+    // The mock LiteLLM proxy serves the prompt at its root, not under /v1; tracing is enabled
+    // for the same run so the root span can be checked for version and environment.
+    directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
+    const configPath = join(directory, "colonist.yaml");
+    await writeFile(configPath, configText({ port: 0, advertise: false, litellmPrompt: true }));
+    env.COLONIST_CONFIG = configPath;
+    expectedOperator = operatorOverlay;
   } else if (mode === "langfuse") {
     // The mock Langfuse endpoint is the prompt source; tracing is enabled for the same run so
     // the exported root spans can be checked for the prompt source and version.
@@ -311,7 +339,7 @@ try {
       assert.notEqual(replies[0].result.message.messageId, replies[1].result.message.messageId);
       assert.equal(requests, mode === "reject" ? 3 : 2);
     }
-    if (mode === "trace" || mode === "langfuse") {
+    if (traced) {
       await Promise.race([
         exported,
         exited.then(() => assert.fail("Agent exited before exporting both greeting traces")),
@@ -332,7 +360,7 @@ try {
         assert.match(systemPrompt, /^# Colonist\n\nYou are the colonist `colonist`\./u);
         assert.match(systemPrompt, /Returns a model-generated greeting\./u);
         assert.match(systemPrompt, /## Runtime rules/u);
-        if (mode === "langfuse") {
+        if (mode === "langfuse" || mode === "litellm") {
           assert.ok(systemPrompt.endsWith(operatorOverlay));
         } else {
           assert.ok(!systemPrompt.includes("OPERATOR OVERLAY"));
@@ -340,14 +368,26 @@ try {
         const promptSource = root.attributes.find(
           ({ key }) => key === "cloud_colony.prompt.source",
         );
-        assert.equal(promptSource.value.stringValue, mode === "langfuse" ? "url" : "none");
+        const expectedSource =
+          mode === "langfuse" ? "url" : mode === "litellm" ? "litellm" : "none";
+        assert.equal(promptSource.value.stringValue, expectedSource);
         const promptVersion = root.attributes.find(
           ({ key }) => key === "cloud_colony.prompt.version",
         );
         if (mode === "langfuse") {
           assert.equal(promptVersion.value.intValue, "7");
+        } else if (mode === "litellm") {
+          assert.equal(promptVersion.value.intValue, "3");
         } else {
           assert.equal(promptVersion, undefined);
+        }
+        const promptEnvironment = root.attributes.find(
+          ({ key }) => key === "cloud_colony.prompt.environment",
+        );
+        if (mode === "litellm") {
+          assert.equal(promptEnvironment.value.stringValue, "production");
+        } else {
+          assert.equal(promptEnvironment, undefined);
         }
         const promptDigest = root.attributes.find(
           ({ key }) => key === "cloud_colony.prompt.digest",

@@ -25,3 +25,13 @@ server:
 #     password: ${LANGFUSE_SECRET_KEY}
 #   timeoutMs: 5000
 #   refreshSeconds: 300
+# Or fetch the overlay by prompt id from the LiteLLM proxy. The endpoint is at the proxy root and
+# uses the existing LITELLM_BASE_URL and LITELLM_API_KEY. Pinned LiteLLM 1.110.x requires a key
+# with proxy-admin view for prompt reads.
+# prompt:
+#   litellm:
+#     promptId: colonist-roleplay
+#     version: 3
+#     environment: production
+#   timeoutMs: 5000
+#   refreshSeconds: 300

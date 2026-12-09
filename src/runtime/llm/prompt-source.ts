@@ -3,7 +3,6 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import type { PromptConfig } from "../config/schema.js";
 import {
   createPromptSnapshot,
-  DEFAULT_PROMPT_MAX_BYTES,
   normalizeOperatorText,
   type OperatorPrompt,
   type PromptSnapshot,
@@ -11,6 +10,8 @@ import {
 } from "./prompt.js";
 import { type PromptHttpConfig, promptAuthHeaders, TextPromptSource } from "./prompt-http.js";
 import { LangfusePromptSource } from "./prompt-langfuse.js";
+import { DEFAULT_PROMPT_MAX_BYTES } from "./prompt-limits.js";
+import { LiteLlmPromptSource } from "./prompt-litellm.js";
 
 /** One place an operator overlay can be loaded from. Implementations differ only in transport. */
 export interface PromptSource {
@@ -107,6 +108,25 @@ export function createPromptSource(options: PromptSourceOptions): PromptSource {
     return options.prompt.format === "langfuse"
       ? new LangfusePromptSource(http)
       : new TextPromptSource(http);
+  }
+  if (options.prompt.litellm !== undefined) {
+    const baseUrl = options.env.LITELLM_BASE_URL?.trim();
+    const apiKey = options.env.LITELLM_API_KEY?.trim();
+    if (!baseUrl || !apiKey) {
+      throw new Error(
+        "prompt.litellm needs LITELLM_BASE_URL and LITELLM_API_KEY to reach the gateway.",
+      );
+    }
+    const { promptId, version, environment } = options.prompt.litellm;
+    return new LiteLlmPromptSource({
+      baseUrl,
+      apiKey,
+      promptId,
+      ...(version === undefined ? {} : { version }),
+      ...(environment === undefined ? {} : { environment }),
+      maxBytes: options.prompt.maxBytes,
+      timeoutMs: options.prompt.timeoutMs,
+    });
   }
   throw new Error("prompt: exactly one prompt source is required.");
 }

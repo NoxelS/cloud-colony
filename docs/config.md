@@ -80,7 +80,7 @@ because the override is applied before validation.
 ### `prompt`
 
 Optional. Absence means the colonist uses only the image-owned base prompt. When present, exactly
-one source is required: `file` or `url`.
+one source is required: `file`, `url`, or `litellm`.
 
 Local file:
 
@@ -129,6 +129,31 @@ is refused rather than followed so the configured URL stays the only approved de
 `format: langfuse` calls `GET /api/public/v2/prompts/{name}` with HTTP Basic auth. Langfuse text
 prompts return a string `prompt` and a `version`; chat prompts return an array and are rejected. In
 this repository Langfuse is a prompt store only, not a tracing backend.
+
+A LiteLLM prompt hub source:
+
+```yaml
+prompt:
+  litellm:
+    promptId: colonist-roleplay
+    version: 3
+    environment: production
+  maxBytes: 32768
+  timeoutMs: 5000
+  refreshSeconds: 300
+```
+
+The colonist calls `GET /prompts/{promptId}` at the LiteLLM proxy root, derived from
+`LITELLM_BASE_URL` with its `/v1` path dropped. `version` becomes the proxy's `.vN` prompt-id
+suffix and `environment` becomes the `environment` query parameter; absent, the proxy serves its
+latest/default prompt. Auth is the existing `LITELLM_API_KEY`, and the resolved
+`prompt_spec.version` and `prompt_spec.environment` are recorded in telemetry.
+
+In LiteLLM 1.110.x this endpoint requires a key with proxy-admin view. A key that only lists
+`metadata.prompts` is rejected with HTTP 403; the metadata narrows access but does not replace the
+admin check. Verify the key permissions with `curl -H "Authorization: Bearer $LITELLM_API_KEY"
+"$LITELLM_ORIGIN/prompts/colonist-roleplay"` before switching a colonist to this source. The source
+adds no egress beyond LiteLLM.
 
 ### `capabilities`
 

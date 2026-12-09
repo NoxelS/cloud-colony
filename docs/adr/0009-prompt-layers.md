@@ -106,3 +106,38 @@ prompt:
 
 The deployment adds a narrow Cilium egress rule for the Langfuse endpoint; the base policy is not
 widened to general internet egress.
+
+## Addendum: the LiteLLM prompt hub source
+
+The same overlay can be fetched by prompt id from the LiteLLM proxy that already serves the model:
+
+```yaml
+prompt:
+  litellm:
+    promptId: colonist-roleplay
+    version: 3
+    environment: production
+  maxBytes: 32768
+  timeoutMs: 5000
+  refreshSeconds: 300
+```
+
+- The endpoint is `GET /prompts/{prompt_id}` at the proxy root, not under `/v1`. The colonist
+  derives the origin from `LITELLM_BASE_URL` and appends the prompt path, so `LITELLM_BASE_URL`
+  remains the only gateway address.
+- `version` is sent as the pinned proxy's `.vN` prompt-id suffix; `environment` is sent as the
+  `environment` query parameter. With both absent the proxy serves its latest/default prompt.
+- Auth is the existing `Authorization: Bearer ${LITELLM_API_KEY}`. No prompt-specific secret is
+  added, and the key never appears in config or logs.
+- The response's `raw_prompt_template.content` is the overlay. When the proxy leaves that null, the
+  adapter falls back to `prompt_spec.litellm_params.prompt_data`, accepting both the flat
+  `{content, metadata}` and template-keyed shapes.
+- The resolved `prompt_spec.version` and `prompt_spec.environment` are recorded in telemetry, so a
+  rollout is visible even when the prompt id is stable.
+- The shared HTTP transport, byte cap, timeout, and refresh behavior are reused. A failed refresh
+  keeps the last known good prompt.
+
+In LiteLLM 1.110.x the endpoint is admin-gated: a virtual key with only `metadata.prompts` cannot
+read it, because the handler still requires proxy-admin view. Grant the colonist's key the minimum
+that satisfies that check, or keep using the file or Langfuse source. This source adds no egress
+beyond the LiteLLM gateway that is already baseline.

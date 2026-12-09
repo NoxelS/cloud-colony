@@ -172,6 +172,16 @@ Verify through the gateway: `GET /v1/agents` lists the colonist, `GET
 /a2a/colonist/.well-known/agent-card.json` returns the proxy copy, a permitted key receives a
 greeting, and a key without the colonist grant is denied.
 
+### The prompt hub
+
+A `prompt.litellm` source reads `GET /prompts/{promptId}` from the same proxy root. The runtime
+derives the origin from `LITELLM_BASE_URL`, so there is no second address and no new egress rule:
+the baseline LiteLLM rule already covers prompt reads. `version` is the proxy's `.vN` prompt-id
+suffix and `environment` is a query parameter; change either in the ConfigMap to roll the overlay.
+In pinned LiteLLM 1.110.x the endpoint is admin-gated. A key that only carries
+`metadata.prompts` receives HTTP 403, so grant the colonist's key the view the proxy requires or use
+the file or Langfuse source.
+
 ## Egress policy
 
 The network policy is static and mirrors what capabilities can need

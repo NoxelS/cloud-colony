@@ -21,7 +21,7 @@ server:
   port: 0
 `;
 
-it.each(["success", "dotenv", "reject", "client", "trace", "prompt", "langfuse"])(
+it.each(["success", "dotenv", "reject", "client", "trace", "prompt", "langfuse", "litellm"])(
   "serves A2A requests with a mock LiteLLM endpoint: %s",
   async (mode) => {
     const result = await execFileAsync(process.execPath, ["tests/fixtures/colonist.mjs", mode], {

@@ -186,7 +186,7 @@ it("rejects a prompt block without a source", () => {
   const source = `${valid}prompt:\n  maxBytes: 1024\n`;
   const file = write("colonist.yaml", source);
   expect(() => parseConfig(file, source)).toThrow(
-    /prompt: must set exactly one prompt source: file, url\./u,
+    /prompt: must set exactly one prompt source: file, url, litellm\./u,
   );
 });
 
@@ -324,5 +324,66 @@ it("bounds the prompt request timeout", () => {
     const source = `${valid}prompt:\n  url: https://prompts.example.test/roleplay.md\n  timeoutMs: ${timeoutMs}\n`;
     const file = write("colonist.yaml", source);
     expect(() => parseConfig(file, source)).toThrow(/prompt\.timeoutMs/u);
+  }
+});
+
+it("accepts a LiteLLM prompt with a version and environment", () => {
+  const source = `${valid}prompt:
+  litellm:
+    promptId: colonist-roleplay
+    version: 3
+    environment: production
+  timeoutMs: 1000
+  refreshSeconds: 300
+`;
+  const file = write("colonist.yaml", source);
+  expect(parseConfig(file, source).prompt).toMatchObject({
+    litellm: { promptId: "colonist-roleplay", version: 3, environment: "production" },
+    timeoutMs: 1000,
+    refreshSeconds: 300,
+  });
+});
+
+it("requires a LiteLLM promptId", () => {
+  const source = `${valid}prompt:\n  litellm:\n    version: 3\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(/prompt\.litellm\.promptId/u);
+});
+
+it.each([
+  ["a slash", "folder/roleplay"],
+  ["a traversal segment", ".."],
+  ["a leading dot", ".roleplay"],
+])("rejects a LiteLLM prompt id with %s", (_name, promptId) => {
+  const source = `${valid}prompt:\n  litellm:\n    promptId: "${promptId}"\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(/prompt\.litellm\.promptId/u);
+});
+
+it("rejects a versioned LiteLLM prompt id next to version", () => {
+  const source = `${valid}prompt:\n  litellm:\n    promptId: colonist-roleplay.v2\n    version: 3\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(
+    /prompt\.litellm\.promptId: must not include a \.vN suffix when prompt\.litellm\.version is set\./u,
+  );
+});
+
+it("rejects URL-only fields on a LiteLLM prompt", () => {
+  for (const block of [
+    "  format: langfuse\n",
+    "  basicAuth:\n    username: user\n    password: pass\n",
+    "  headers:\n    X-Api-Key: secret\n",
+  ]) {
+    const source = `${valid}prompt:\n  litellm:\n    promptId: roleplay\n${block}`;
+    const file = write("colonist.yaml", source);
+    expect(() => parseConfig(file, source)).toThrow(/is only valid with prompt\.url\./u);
+  }
+});
+
+it("bounds LiteLLM prompt version and environment", () => {
+  for (const selection of ["version: 0", 'environment: ""']) {
+    const source = `${valid}prompt:\n  litellm:\n    promptId: roleplay\n    ${selection}\n`;
+    const file = write("colonist.yaml", source);
+    expect(() => parseConfig(file, source)).toThrow(/prompt\.litellm/u);
   }
 });

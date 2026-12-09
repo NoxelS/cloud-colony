@@ -8,6 +8,10 @@ export interface PromptHttpConfig {
   readonly headers: Readonly<Record<string, string>>;
   readonly maxBytes: number;
   readonly timeoutMs: number;
+  /** The config field named in errors, so a LiteLLM failure does not claim to be a URL prompt. */
+  readonly errorPrefix?: string;
+  /** A log-safe label that replaces the URL, for sources whose identity is a prompt id. */
+  readonly label?: string;
 }
 
 /** A log-safe label: origin and path, without a query that may name a deployment. */
@@ -49,20 +53,21 @@ export function promptAuthHeaders(input: {
 async function readCapped(
   response: Response,
   maxBytes: number,
+  prefix: string,
   label: string,
 ): Promise<Uint8Array> {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
     throw new Error(
-      `prompt.url ${label}: response exceeds prompt.maxBytes (${maxBytes} bytes). Shorten the prompt or raise prompt.maxBytes.`,
+      `${prefix} ${label}: response exceeds prompt.maxBytes (${maxBytes} bytes). Shorten the prompt or raise prompt.maxBytes.`,
     );
   }
   if (!response.body) {
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (bytes.byteLength > maxBytes) {
       throw new Error(
-        `prompt.url ${label}: response exceeds prompt.maxBytes (${maxBytes} bytes). Shorten the prompt or raise prompt.maxBytes.`,
+        `${prefix} ${label}: response exceeds prompt.maxBytes (${maxBytes} bytes). Shorten the prompt or raise prompt.maxBytes.`,
       );
     }
     return bytes;
@@ -78,7 +83,7 @@ async function readCapped(
       if (total > maxBytes) {
         await reader.cancel().catch(() => undefined);
         throw new Error(
-          `prompt.url ${label}: response exceeds prompt.maxBytes (${maxBytes} bytes). Shorten the prompt or raise prompt.maxBytes.`,
+          `${prefix} ${label}: response exceeds prompt.maxBytes (${maxBytes} bytes). Shorten the prompt or raise prompt.maxBytes.`,
         );
       }
       chunks.push(value);
@@ -95,7 +100,8 @@ async function readCapped(
  * destination. Transport errors are replaced so a header value can never reach a log.
  */
 export async function fetchPromptBody(config: PromptHttpConfig): Promise<string> {
-  const label = promptUrlLabel(config.url);
+  const prefix = config.errorPrefix ?? "prompt.url";
+  const label = config.label ?? promptUrlLabel(config.url);
   let response: Response;
   try {
     response = await fetch(config.url, {
@@ -108,27 +114,27 @@ export async function fetchPromptBody(config: PromptHttpConfig): Promise<string>
     const timedOut =
       error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
     throw new Error(
-      `prompt.url ${label}: ${timedOut ? `timed out after ${config.timeoutMs} ms.` : "could not be reached."}`,
+      `${prefix} ${label}: ${timedOut ? `timed out after ${config.timeoutMs} ms.` : "could not be reached."}`,
     );
   }
   if (response.status >= 300 && response.status < 400) {
     await response.body?.cancel().catch(() => undefined);
     throw new Error(
-      `prompt.url ${label}: answered with HTTP ${response.status}; redirects are not followed.`,
+      `${prefix} ${label}: answered with HTTP ${response.status}; redirects are not followed.`,
     );
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
-    throw new Error(`prompt.url ${label}: answered with HTTP ${response.status}.`);
+    throw new Error(`${prefix} ${label}: answered with HTTP ${response.status}.`);
   }
-  const bytes = await readCapped(response, config.maxBytes, label);
+  const bytes = await readCapped(response, config.maxBytes, prefix, label);
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    throw new Error(`prompt.url ${label}: is not valid UTF-8. Save the prompt as UTF-8 text.`);
+    throw new Error(`${prefix} ${label}: is not valid UTF-8. Save the prompt as UTF-8 text.`);
   }
-  return normalizeOperatorText(text, `prompt.url ${label}`);
+  return normalizeOperatorText(text, `${prefix} ${label}`);
 }
 
 /** A plain-text HTTP(S) prompt source: the response body is the overlay. */
