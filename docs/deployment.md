@@ -22,6 +22,8 @@ The Deployment:
   token;
 - requests 250m CPU / 128Mi and limits 1 CPU / 256Mi;
 - mounts the ConfigMap read-only at `/etc/colonist` and sets `COLONIST_CONFIG=/etc/colonist/colonist.yaml`;
+- optionally mounts an operator prompt read-only beside the config; see
+  [Mounting an operator prompt](#mounting-an-operator-prompt);
 - sets `LITELLM_BASE_URL=http://litellm.litellm.svc.cluster.local:4000/v1` and takes everything
   else secret from `envFrom.secretRef: colonist-secrets`;
 - deliberately does not set `COLONIST_BASE_URL`. The advertised origin lives only in
@@ -33,6 +35,47 @@ The Deployment:
 
 The ConfigMap is content-hashed on purpose: the runtime reads its config only at startup, so a
 fixed name would leave the old config running after a Flux update.
+
+## Mounting an operator prompt
+
+`prompt.file` resolves against the directory of the mounted config file, so a prompt at
+`/etc/colonist/prompts/roleplay.md` is named as `prompts/roleplay.md` in the ConfigMap:
+
+```yaml
+# colonist.yaml
+prompt:
+  file: prompts/roleplay.md
+  maxBytes: 32768
+  refreshSeconds: 0
+```
+
+Mount it from a second ConfigMap and keep the volume read-only. A separate ConfigMap keeps persona
+edits out of the colonist config hash; the Deployment rolls only when the config itself changes.
+
+```yaml
+# kustomization.yaml
+configMapGenerator:
+  - name: colonist-prompt
+    files:
+      - prompts/roleplay.md
+```
+
+```yaml
+# deployment.yaml (inside the colonist container)
+volumeMounts:
+  - name: prompt
+    mountPath: /etc/colonist/prompts
+    readOnly: true
+volumes:
+  - name: prompt
+    configMap:
+      name: colonist-prompt
+```
+
+A content-hashed prompt ConfigMap rolls the pod when the prompt changes. With
+`refreshSeconds: 0`, a mounted update is not read until the next restart. A positive interval
+re-reads the mount; Kubernetes updates a mounted ConfigMap asynchronously, so the refresh is the
+eventual signal, not the immediate one. A failed read keeps the last known good prompt.
 
 ## What the consumer supplies
 

@@ -134,6 +134,35 @@ docker(
   ],
   { capture: true, timeout: smokeDeadlineMs + 30_000 },
 );
+// A file overlay is mounted read-only beside the config, and the smoke mock asserts that it is
+// appended after the base prompt. This proves the file source works under the image's read-only
+// root filesystem rather than only on the host.
+const promptConfig = fileURLToPath(
+  new URL("../tests/fixtures/container/colonist-prompt.yaml", import.meta.url),
+);
+const promptFile = fileURLToPath(new URL("../tests/fixtures/container/prompt.md", import.meta.url));
+docker(
+  [
+    ...runArgs,
+    "--read-only",
+    "--mount",
+    `type=bind,src=${promptConfig},dst=/colonist-prompt.yaml,readonly`,
+    "--mount",
+    `type=bind,src=${promptFile},dst=/prompt.md,readonly`,
+    "--env",
+    "COLONIST_CONFIG=/colonist-prompt.yaml",
+    "--env",
+    `SMOKE_PROMPT_EXPECT=${readFileSync(promptFile, "utf8")}`,
+    "--mount",
+    `type=bind,src=${fixture},dst=/smoke-test.mjs,readonly`,
+    "--env",
+    `COLONIST_SMOKE_DEADLINE_MS=${smokeDeadlineMs}`,
+    values.tag,
+    "node",
+    "/smoke-test.mjs",
+  ],
+  { capture: true, timeout: smokeDeadlineMs + 30_000 },
+);
 console.log(
   `Container smoke test passed: ${values.tag}${values.platform ? ` (${values.platform})` : ""}`,
 );

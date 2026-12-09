@@ -59,6 +59,24 @@ server:
   baseUrl: http://colonist-colonist.cloud-colony.svc.cluster.local:8080/
 ```
 
+### Optional operator prompt
+
+`prompt.file` resolves against the mounted config's directory. Mount a separate read-only
+ConfigMap at `/etc/colonist/prompts` and name the overlay relative to the config:
+
+```yaml
+# colonist.yaml
+prompt:
+  file: prompts/roleplay.md
+  maxBytes: 32768
+  refreshSeconds: 0
+```
+
+The prompt is appended after the image-owned base and never replaces it. A missing or invalid
+file fails boot before the listener opens. Keep the prompt in its own content-hashed ConfigMap so
+persona edits roll the pod without changing the colonist config hash. With `refreshSeconds: 0`,
+mount changes are picked up on restart; a positive interval re-reads the mounted file.
+
 ### 3. SOPS-managed secrets
 
 The Deployment reads secrets through `envFrom`/`secretRef` (`colonist-secrets`). The consumer keeps

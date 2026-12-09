@@ -164,3 +164,52 @@ it("keeps a configured baseUrl when COLONIST_BASE_URL is unset", () => {
   const file = write("colonist.yaml", source);
   expect(parseConfig(file, source, {}).server.baseUrl).toBe("https://colonist.example.test/");
 });
+
+it("accepts an absent prompt block", () => {
+  const file = write("colonist.yaml", valid);
+  expect(parseConfig(file, valid).prompt).toBeUndefined();
+});
+
+it("accepts a file prompt and applies its defaults", () => {
+  const source = `${valid}prompt:\n  file: prompts/roleplay.md\n`;
+  const file = write("colonist.yaml", source);
+  expect(parseConfig(file, source).prompt).toEqual({
+    file: "prompts/roleplay.md",
+    maxBytes: 32 * 1024,
+    refreshSeconds: 0,
+  });
+});
+
+it("rejects a prompt block without a source", () => {
+  const source = `${valid}prompt:\n  maxBytes: 1024\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(
+    /prompt: must set exactly one prompt source: file\./u,
+  );
+});
+
+it("rejects an unknown prompt source", () => {
+  const source = `${valid}prompt:\n  url: https://prompts.example.test/roleplay.md\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(/prompt: Unrecognized key: "url"/u);
+});
+
+it("rejects an empty prompt path", () => {
+  const source = `${valid}prompt:\n  file: ""\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(/prompt\.file: must name a prompt file\./u);
+});
+
+it("bounds prompt maxBytes", () => {
+  for (const maxBytes of [0, 65_537]) {
+    const source = `${valid}prompt:\n  file: roleplay.md\n  maxBytes: ${maxBytes}\n`;
+    const file = write("colonist.yaml", source);
+    expect(() => parseConfig(file, source)).toThrow(/prompt\.maxBytes/u);
+  }
+});
+
+it("rejects a negative prompt refresh interval", () => {
+  const source = `${valid}prompt:\n  file: roleplay.md\n  refreshSeconds: -1\n`;
+  const file = write("colonist.yaml", source);
+  expect(() => parseConfig(file, source)).toThrow(/prompt\.refreshSeconds/u);
+});

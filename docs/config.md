@@ -16,6 +16,8 @@ model:
   name: Qwen 4 35B A3B
 server:
   port: 8080
+# prompt:
+#   file: prompts/roleplay.md
 # capabilities:
 #   peers:
 #     allow: [researcher]
@@ -74,6 +76,33 @@ origin or a published port mapping. The deployment sets it from the mounted Conf
 `COLONIST_BASE_URL` always replaces `server.baseUrl` when it is set, in both `config check` and at
 boot. That is the only environment override of a config value, and the two can never disagree
 because the override is applied before validation.
+
+### `prompt`
+
+Optional. Absence means the colonist uses only the image-owned base prompt. When present, exactly
+one source is required; this image accepts `file`.
+
+```yaml
+prompt:
+  file: /etc/colonist/prompts/roleplay.md
+  maxBytes: 32768
+  refreshSeconds: 0
+```
+
+| Field            | Required | Rules                                                                                                                                 |
+| ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `file`           | yes      | Path to the operator overlay. A relative path resolves against the config file's directory.                                           |
+| `maxBytes`       | no       | Raw byte limit before decoding. Defaults to 32768; the hard cap is 65536.                                                             |
+| `refreshSeconds` | no       | Re-read interval. `0` or absent takes one boot-time snapshot. A positive value re-reads periodically and keeps the last good overlay. |
+
+The overlay is appended after the base as a second pi-durable section, so it can add roleplay,
+persona, tasking, tone, and domain instructions. It cannot grant a capability or relax a runtime
+rule; permissions are enforced by code. The file must be valid UTF-8. A leading BOM is stripped,
+line endings are normalized to `\n`, and empty or whitespace-only content is rejected.
+
+A missing, unreadable, empty, invalid, or oversize file fails boot with one actionable line and no
+listener. A failed refresh after boot keeps the last known good prompt and logs one warning; it does
+not stop the listener. Prompt content is never logged.
 
 ### `capabilities`
 
@@ -142,8 +171,9 @@ pnpm colonist schema --out schema.json
   It prints `<path>: valid colonist config.` or one actionable line and exits non-zero.
 - `config explain <path>` does the same and then composes the capabilities. It prints the resolved
   config (with environment-derived values masked), the enabled capability ids, the required secret
-  names, and the required egress as `host:port` pairs. It fails on an unimplemented capability or a
-  missing declared secret, exactly as boot would.
+  names, the required egress as `host:port` pairs, and the prompt source. For a file prompt it
+  prints the resolved path and never reads the content, so the command stays offline. It fails on
+  an unimplemented capability or a missing declared secret, exactly as boot would.
 - `schema` prints the draft 2020-12 JSON schema. The schema cannot express the HTTP(S)-origin
   refinement on `server.baseUrl`/`gatewayBaseUrl`; `config check` enforces it.
 

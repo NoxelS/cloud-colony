@@ -40,7 +40,7 @@ spec:
           # Pinned by digest; the consumer bumps this on every published image.
           image: ghcr.io/noxels/cloud-colony-colonist@sha256:0c046383813741ccef17f8794a91b42c7f73d439ea7c60a113e78f83ceed9fd3
           imagePullPolicy: IfNotPresent
-          # One greeting request streams through pi-durable with a 30-second model timeout, so
+          # One model request streams through pi-durable with a 30-second model timeout, so
           # 250m request / 1 CPU limit leaves headroom for bursts without monopolizing a node.
           resources:
             requests:

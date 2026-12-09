@@ -1,6 +1,52 @@
 import { z } from "zod";
 import { capabilitiesSchema, describeCapabilitiesError } from "../capabilities/schema.js";
+import { DEFAULT_PROMPT_MAX_BYTES, MAX_PROMPT_MAX_BYTES } from "../llm/prompt.js";
 import { isHttpOrigin, originHint } from "../utils/origin.js";
+
+const promptSourceKeys = ["file"] as const;
+
+/**
+ * The operator prompt block. A prompt is optional; when present it names exactly one source.
+ * This image supports `file`; later variants add `url` and `litellm` to the same block.
+ */
+export const promptSchema = z
+  .object({
+    file: z.string().min(1, { error: "must name a prompt file." }).optional().meta({
+      description:
+        "Path to the operator overlay. A relative path resolves against the config file's directory.",
+    }),
+    maxBytes: z
+      .number()
+      .int()
+      .min(1, { error: "must be at least 1 byte." })
+      .max(MAX_PROMPT_MAX_BYTES, { error: `must be at most ${MAX_PROMPT_MAX_BYTES} bytes.` })
+      .default(DEFAULT_PROMPT_MAX_BYTES)
+      .meta({ description: "Raw byte limit for the operator overlay. Hard cap is 64 KiB." }),
+    refreshSeconds: z
+      .number()
+      .int()
+      .min(0, { error: "must be 0 or a positive number of seconds." })
+      .default(0)
+      .meta({
+        description:
+          "Re-read interval in seconds. 0 or absent takes one boot-time snapshot; a failed refresh keeps the last known good prompt.",
+      }),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    const sources = promptSourceKeys.filter((key) => value[key] !== undefined);
+    if (sources.length === 1) return;
+    ctx.addIssue({
+      code: "custom",
+      message:
+        sources.length === 0
+          ? "must set exactly one prompt source: file."
+          : "must set exactly one prompt source; remove the extra one.",
+    });
+  })
+  .meta({ description: "Optional operator overlay appended after the image-owned base prompt." });
+
+export type PromptConfig = z.infer<typeof promptSchema>;
 
 export const colonistSchema = z
   .object({
@@ -65,6 +111,10 @@ export const colonistSchema = z
       })
       .strict()
       .meta({ description: "A2A listener settings." }),
+    prompt: promptSchema.optional().meta({
+      description:
+        "Optional operator overlay appended after the image-owned base prompt. Absence means base-only behavior.",
+    }),
     capabilities: capabilitiesSchema.optional().meta({
       description:
         "Capabilities this colonist enables. Absence or an empty object means text generation only.",

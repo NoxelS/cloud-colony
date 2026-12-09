@@ -14,6 +14,10 @@ const apiKey = "smoke-test-key";
 // The fixture writes this id into its config and expects it in the request body. The
 // container check mounts the reference config, whose id matches the default.
 const modelId = process.env.SMOKE_MODEL_ID ?? "qwen4-35b-a3b";
+// A prompt mode and the container prompt run mount an overlay; the mock then checks that it was
+// appended after the base prompt instead of replacing it.
+const operatorOverlay = "OPERATOR OVERLAY: You are a careful colonist.";
+let expectedOperator = process.env.SMOKE_PROMPT_EXPECT;
 let requests = 0;
 const traceSpans = [];
 const { promise: exported, resolve: finishExport } = Promise.withResolvers();
@@ -47,11 +51,24 @@ const server = createServer(async (request, response) => {
   assert.equal(payload.model, modelId);
   assert.equal(payload.stream, true);
   assert.equal(payload.max_tokens, 128);
+  const system = payload.messages.find((message) => message.role === "system");
+  assert.ok(system, "Every request carries a system prompt");
+  assert.match(system.content, /^# Colonist\n\nYou are the colonist `colonist`\./u);
+  assert.match(system.content, /Returns a model-generated greeting\./u);
+  assert.match(system.content, /## Runtime rules/u);
+  if (expectedOperator) {
+    assert.ok(
+      system.content.endsWith(expectedOperator),
+      "The operator overlay must be appended after the base prompt",
+    );
+  } else {
+    assert.ok(!system.content.includes("OPERATOR OVERLAY"), "Unexpected operator overlay");
+  }
+  const userMessages = payload.messages.filter((message) => message.role === "user");
+  assert.equal(userMessages.length, 1, "The request carries the incoming A2A text once");
   assert.ok(
-    payload.messages.some(
-      (message) =>
-        message.role === "user" && message.content === "Reply with exactly: Hello world!",
-    ),
+    ["Hello", "Hello again"].includes(userMessages[0].content),
+    `Unexpected user message: ${userMessages[0].content}`,
   );
 
   if (mode === "reject" && requests === 1) {
@@ -101,7 +118,7 @@ const env = {
   }),
 };
 const advertisedUrl = "http://colonist.example.test:8080/";
-function configText({ port, advertise }) {
+function configText({ port, advertise, promptFile }) {
   return `apiVersion: cloud-colony/v1
 kind: Colonist
 metadata:
@@ -113,7 +130,9 @@ model:
   name: Qwen 4 35B A3B
 server:
   port: ${port}
-${advertise ? `  baseUrl: ${advertisedUrl}\n` : ""}`;
+${advertise ? `  baseUrl: ${advertisedUrl}\n` : ""}${
+  promptFile ? `prompt:\n  file: ${promptFile}\n  maxBytes: 32768\n` : ""
+}`;
 }
 
 // The container check bind-mounts the config and sets COLONIST_CONFIG, so the fixture must use
@@ -140,6 +159,17 @@ try {
     delete env.LITELLM_BASE_URL;
     delete env.LITELLM_API_KEY;
     childArgs.push("--env-file=.env");
+  } else if (mode === "prompt") {
+    // The overlay path is relative to the config file, so it must resolve beside colonist.yaml.
+    directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
+    const configPath = join(directory, "colonist.yaml");
+    await writeFile(join(directory, "roleplay.md"), operatorOverlay);
+    await writeFile(
+      configPath,
+      configText({ port: 0, advertise: false, promptFile: "roleplay.md" }),
+    );
+    env.COLONIST_CONFIG = configPath;
+    expectedOperator = operatorOverlay;
   } else {
     directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
     const configPath = join(directory, "colonist.yaml");
@@ -265,12 +295,22 @@ try {
         const instructions = root.attributes.find(
           ({ key }) => key === "gen_ai.system_instructions",
         );
-        assert.deepEqual(JSON.parse(instructions.value.stringValue), [
-          { type: "text", content: "Answer clearly and accurately." },
-        ]);
+        const systemPrompt = JSON.parse(instructions.value.stringValue)[0].content;
+        assert.match(systemPrompt, /^# Colonist\n\nYou are the colonist `colonist`\./u);
+        assert.match(systemPrompt, /Returns a model-generated greeting\./u);
+        assert.match(systemPrompt, /## Runtime rules/u);
+        assert.ok(!systemPrompt.includes("OPERATOR OVERLAY"));
+        const promptSource = root.attributes.find(
+          ({ key }) => key === "cloud_colony.prompt.source",
+        );
+        assert.equal(promptSource.value.stringValue, "none");
+        const promptDigest = root.attributes.find(
+          ({ key }) => key === "cloud_colony.prompt.digest",
+        );
+        assert.match(promptDigest.value.stringValue, /^[a-f0-9]{64}$/u);
         const input = root.attributes.find(({ key }) => key === "gen_ai.input.messages");
         assert.deepEqual(JSON.parse(input.value.stringValue), [
-          { role: "user", parts: [{ type: "text", content: "Reply with exactly: Hello world!" }] },
+          { role: "user", parts: [{ type: "text", content: "Hello" }] },
         ]);
         const output = root.attributes.find(({ key }) => key === "gen_ai.output.messages");
         assert.deepEqual(JSON.parse(output.value.stringValue), [

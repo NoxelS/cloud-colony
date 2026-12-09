@@ -23,6 +23,7 @@ Every relative link here is checked by `pnpm check:docs`.
 - [0006: secrets reach the process only through the environment](adr/0006-secrets-via-env.md)
 - [0007: egress is derived from capability manifests](adr/0007-egress-from-manifests.md)
 - [0008: model identity lives in config](adr/0008-model-identity.md)
+- [0009: the system prompt is an image-owned base plus an operator overlay](adr/0009-prompt-layers.md)
 
 ## Conventions
 

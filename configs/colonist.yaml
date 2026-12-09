@@ -10,3 +10,9 @@ model:
   name: Qwen 4 35B A3B
 server:
   port: 8080
+# Optional operator overlay appended after the image-owned base prompt. A relative path resolves
+# against this file's directory. Mount the prompt read-only beside the config in deployment.
+# prompt:
+#   file: prompts/roleplay.md
+#   maxBytes: 32768
+#   refreshSeconds: 0

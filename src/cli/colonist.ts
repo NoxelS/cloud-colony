@@ -4,6 +4,7 @@ import { toJSONSchema } from "zod";
 import { compose } from "../runtime/capabilities/compose.js";
 import { type InterpolationRecord, loadConfigDetail } from "../runtime/config/load.js";
 import { colonistSchema } from "../runtime/config/schema.js";
+import { resolvePromptFile } from "../runtime/llm/prompt-source.js";
 
 const REDACTED = "***";
 
@@ -71,6 +72,24 @@ function explain(file: string): void {
         : "none beyond LiteLLM."
     }`,
   );
+  console.log(promptSummary(config.prompt, file, interpolated));
+}
+
+/**
+ * The prompt location, never its content: `config explain` stays offline, so it cannot and must
+ * not load the overlay. A path that came from the environment is masked like any other value.
+ */
+function promptSummary(
+  prompt: { file?: string | undefined; maxBytes: number; refreshSeconds: number } | undefined,
+  file: string,
+  interpolated: InterpolationRecord,
+): string {
+  if (!prompt?.file) return "Prompt: base only.";
+  const path = interpolated.substituted.has("prompt.file")
+    ? REDACTED
+    : resolvePromptFile(file, prompt.file);
+  const refresh = prompt.refreshSeconds === 0 ? "boot only" : `every ${prompt.refreshSeconds}s`;
+  return `Prompt: file ${path} (maxBytes ${prompt.maxBytes}, refresh ${refresh}).`;
 }
 
 function main(argv: string[]): void {
