@@ -1,6 +1,14 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Model, MutableModels } from "@earendil-works/pi-ai";
-import { AssistantEntry, createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import {
+  AssistantEntry,
+  createRegistry,
+  defineExtension,
+  Harness,
+  MemoryStorage,
+  type ToolRegistration,
+} from "@earendil-works/pi-durable";
+import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { REQUEST_TIMEOUT_MS } from "./model.js";
 import { composePrompt, promptExtension } from "./prompt.js";
 import type { PromptStore } from "./prompt-source.js";
@@ -21,18 +29,22 @@ export function createTextGenerator(
   models: MutableModels,
   model: Model<"openai-completions">,
   prompts: Pick<PromptStore, "snapshot">,
+  tools: readonly ToolRegistration[] = [],
 ): GenerateText {
   return async function generate({ context, text }: GenerateTextContext): Promise<string> {
     // One snapshot per request: a refresh cannot change the sections or digest mid-request.
     const snapshot = prompts.snapshot();
     const registry = createRegistry();
     registry.install(promptExtension(snapshot));
+    if (tools.length)
+      registry.install(defineExtension({ name: "cloud-colony.tools", tools: [...tools] }));
     const harness = await Harness.open(
       new MemoryStorage(),
       {
         models,
         telemetry: context.telemetry,
         registry,
+        ...(tools.length ? { env: () => new NodeExecutionEnv({ cwd: process.cwd() }) } : {}),
         settings: {
           retry: { enabled: false },
           stream: { timeoutMs: REQUEST_TIMEOUT_MS, maxRetries: 0 },

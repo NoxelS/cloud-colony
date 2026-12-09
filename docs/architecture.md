@@ -24,8 +24,7 @@ Agent-agnostic code:
 
 A capability is one optional power a colonist can enable. Each capability is a module under
 `src/runtime/capabilities/<id>/` that ships a config schema, a manifest, and a factory; the runtime
-never knows a capability's internals. `peers/` is the only implemented module. `memory/`, `mcp/`,
-and `tools/` are scaffold modules that export only their empty config block, so enabling one fails
+never knows a capability's internals. `peers/` and `tools/` are implemented modules. `memory/` and `mcp/` are scaffold modules that export only their empty config block, so enabling one fails
 closed until a factory is registered.
 
 The contract itself lives here: `contract.ts` is the registry, `schema.ts` derives the config

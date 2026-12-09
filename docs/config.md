@@ -165,14 +165,14 @@ adds no egress beyond LiteLLM.
 Optional. Absence or an empty object means text generation only. Each key enables one capability;
 a capability's block is validated by that capability's own strict schema.
 
-| Capability | Block                     | Status in this image                                                  |
-| ---------- | ------------------------- | --------------------------------------------------------------------- |
-| `peers`    | `allow`, `gatewayBaseUrl` | Implemented. Delegates a message to another colonist through LiteLLM. |
-| `memory`   | must be `{}`              | Declared, not implemented. Enabling it fails at boot.                 |
-| `tools`    | must be `{}`              | Declared, not implemented. Enabling it fails at boot.                 |
-| `mcp`      | must be `{}`              | Declared, not implemented. Enabling it fails at boot.                 |
+| Capability | Block                              | Status in this image                                                  |
+| ---------- | ---------------------------------- | --------------------------------------------------------------------- |
+| `peers`    | `allow`, `gatewayBaseUrl`          | Implemented. Delegates a message to another colonist through LiteLLM. |
+| `memory`   | must be `{}`                       | Declared, not implemented. Enabling it fails at boot.                 |
+| `tools`    | `allow: [read, write, edit, bash]` | Enables the listed Pi tools.                                          |
+| `mcp`      | must be `{}`                       | Declared, not implemented. Enabling it fails at boot.                 |
 
-An unknown key under `capabilities` is rejected with the list of valid ids. The three unimplemented
+An unknown key under `capabilities` is rejected with the list of valid ids. The two unimplemented
 ids exist so the vocabulary is settled and an operator gets a precise error instead of a parse
 error; they are not silently ignored. `config check` validates shape only, so a config containing
 `memory: {}` passes it; `config explain` and boot compose the capabilities and fail with
@@ -253,3 +253,15 @@ pnpm colonist schema --out schema.json
 `pnpm dev` and `pnpm colonist` load the optional root `.env`; existing environment variables take
 precedence. `pnpm start` and the container read only the environment they are given. See
 [deployment](deployment.md) for how the cluster injects these values.
+
+### Pi tools
+
+Enable individual tools with `capabilities.tools.allow`. For example:
+
+```yaml
+capabilities:
+  tools:
+    allow: [read, write, edit, bash]
+```
+
+Tools run in the colonist process environment. Bash can execute commands with the sandbox user permissions.
