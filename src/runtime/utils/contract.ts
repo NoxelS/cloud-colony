@@ -1,10 +1,13 @@
 import type { AgentCapabilities, AgentSkill } from "@a2a-js/sdk";
-import { z } from "zod";
+import type { z } from "zod";
+import { mcpBlock } from "../capabilities/mcp/index.js";
+import { memoryBlock } from "../capabilities/memory/index.js";
 import {
   createPeersCapability,
   DELEGATE_EXTENSION,
   peersBlock,
 } from "../capabilities/peers/directory.js";
+import { toolsBlock } from "../capabilities/tools/index.js";
 
 export type CapabilityId = "memory" | "tools" | "mcp" | "peers";
 
@@ -63,34 +66,32 @@ export interface CapabilityEntry {
   readonly factory?: CapabilityFactory;
 }
 
-/** Until a capability declares options, its block must be empty rather than silently ignored. */
-const emptyBlock = z.object({}).strict();
-
 /**
  * The four ids this image knows. `memory`, `tools`, and `mcp` are declared so the config
  * vocabulary is complete and an operator gets the declared reason instead of a parse error, but
- * they ship without a factory: enabling one fails closed rather than silently no-opping.
+ * they ship without a factory: enabling one fails closed rather than silently no-opping. Their
+ * modules hold the empty block schema until the implementation lands.
  */
 const entries: Record<CapabilityId, CapabilityEntry> = {
   memory: {
     manifest: {
       id: "memory",
       description: "Persistent memory across conversations. Arrives in a later milestone.",
-      configSchema: emptyBlock,
+      configSchema: memoryBlock,
     },
   },
   tools: {
     manifest: {
       id: "tools",
       description: "Tool calling. Arrives in a later milestone.",
-      configSchema: emptyBlock,
+      configSchema: toolsBlock,
     },
   },
   mcp: {
     manifest: {
       id: "mcp",
       description: "Model Context Protocol tools. Arrives in a later milestone.",
-      configSchema: emptyBlock,
+      configSchema: mcpBlock,
     },
   },
   peers: {
