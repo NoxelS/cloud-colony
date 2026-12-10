@@ -27,6 +27,14 @@ server:
   port: 8080
   baseUrl: http://colonist-colonist.cloud-colony.svc.cluster.local:8080/
 
+# Durable sessions: uncomment to persist accepted A2A turns in SQLite. The mounted claim at
+# /var/lib/colonist must be writable and the parent directory must already exist. Keep one process
+# per database file. Omitting this block keeps the stateless behavior.
+# sessions:
+#   storage:
+#     kind: sqlite
+#     path: /var/lib/colonist/sessions.sqlite
+
 # Harness limits. Defaults shown; raise them for a slower or larger model.
 # thinkingBudgets needs compat.thinkingTokenBudgetField above to name the provider request field.
 # runtime.retry is durable pi-durable retry: opt-in, and it can append a retry after a committed

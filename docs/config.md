@@ -237,6 +237,28 @@ admin check. Verify the key permissions with `curl -H "Authorization: Bearer $LI
 "$LITELLM_ORIGIN/prompts/colonist-roleplay"` before switching a colonist to this source. The source
 adds no egress beyond LiteLLM.
 
+### `sessions`
+
+Optional. Omit this block for stateless A2A requests. To persist accepted turns across restarts:
+
+```yaml
+sessions:
+  storage:
+    kind: sqlite
+    path: /var/lib/colonist/sessions.sqlite
+```
+
+| Field          | Required | Rules                                                                                                                                            |
+| -------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `storage.kind` | yes      | `sqlite`.                                                                                                                                        |
+| `storage.path` | yes      | Nonblank absolute filesystem path without NUL. The parent directory must already exist and be writable; the database path cannot be a directory. |
+
+The database stores stable A2A task IDs and conversation mappings. WAL/SHM sidecars are kept beside
+the database, so its directory must remain writable. Storage errors fail startup; there is no
+in-memory fallback. Run only one process per absolute database file: SQLite write serialization is
+not scheduler ownership. For Kubernetes activation and CLI `--resume`/`/reply` usage, see
+[`deploy/README.md`](../deploy/README.md#colonist-sessions).
+
 ### `capabilities`
 
 Optional. Absence or an empty object means text generation only. Each key enables one capability;

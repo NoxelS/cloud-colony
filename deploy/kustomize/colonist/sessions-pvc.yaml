@@ -1,0 +1,21 @@
+# The colonist's session database lives here: one claim per colonist, one writer per database file.
+# ReadWriteOncePod is enforced by the kubelet, so a second pod on the same node cannot open it; the
+# Deployment's Recreate strategy covers the rollout case. No storageClassName means the cluster's
+# default StorageClass, which must be a CSI driver that supports ReadWriteOncePod (set one
+# explicitly in an overlay when the default does not).
+# Keep this claim across ConfigMap hashes and image bumps; only ever one colonist may mount it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: colonist-sessions
+  labels:
+    app.kubernetes.io/name: colonist
+    app.kubernetes.io/instance: colonist
+    app.kubernetes.io/part-of: cloud-colony
+spec:
+  accessModes:
+    - ReadWriteOncePod
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: 1Gi

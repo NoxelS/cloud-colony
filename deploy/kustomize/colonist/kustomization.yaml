@@ -13,6 +13,7 @@ resources:
   - deployment.yaml
   - service.yaml
   - networkpolicy.yaml
+  - sessions-pvc.yaml
 configMapGenerator:
   - name: colonist-config
     files:

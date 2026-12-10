@@ -1,0 +1,496 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const faultMode = process.argv[2] ?? "recorded";
+const directory = await mkdtemp(join(tmpdir(), "cloud-colony-sessions-"));
+const firstRequest = Promise.withResolvers();
+const releaseFirst = Promise.withResolvers();
+const pendingRequest = Promise.withResolvers();
+const releasePending = Promise.withResolvers();
+let upstreamRequests = 0;
+const mock = createServer(async (request, response) => {
+  let body = "";
+  for await (const chunk of request) body += chunk;
+  const payload = JSON.parse(body);
+  upstreamRequests += 1;
+  const userMessages = payload.messages.filter(({ role }) => role === "user");
+  const currentText = userMessages.at(-1)?.content;
+  if (upstreamRequests === 1) {
+    firstRequest.resolve(payload);
+    await releaseFirst.promise;
+    if (response.destroyed) return;
+  }
+  if (currentText === "pending request") {
+    pendingRequest.resolve(payload);
+    await releasePending.promise;
+    if (response.destroyed) return;
+  }
+  if (currentText?.includes("Replying to this earlier assistant message:")) {
+    const transcript = payload.messages
+      .filter(({ role }) => role === "user" || role === "assistant")
+      .map(({ role, content }) => ({ role, content }));
+    assert.deepEqual(transcript, [
+      { role: "user", content: "hello" },
+      { role: "assistant", content: "first answer" },
+      { role: "user", content: "newer turn" },
+      { role: "assistant", content: "newer answer" },
+      {
+        role: "user",
+        content: 'Replying to this earlier assistant message:\n"first answer"\n\nWhat did you say?',
+      },
+    ]);
+  }
+  if (currentText === "unrelated question") {
+    assert.deepEqual(
+      userMessages.map(({ content }) => content),
+      ["unrelated question"],
+    );
+    assert.equal(
+      payload.messages.some(({ role }) => role === "assistant"),
+      false,
+    );
+  }
+
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  if (currentText === "fail me") {
+    response.end(
+      `data: ${JSON.stringify({ id: "session-test", object: "chat.completion.chunk", created: 0, model: "mock", choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: "length" }] })}\n\ndata: [DONE]\n\n`,
+    );
+    return;
+  }
+  const answer = currentText?.includes("Replying to this earlier assistant message:")
+    ? "reply answer"
+    : currentText === "hello"
+      ? "first answer"
+      : currentText === "newer turn"
+        ? "newer answer"
+        : currentText === "unrelated question"
+          ? "unrelated answer"
+          : currentText === "pending request"
+            ? "pending answer"
+            : "persisted answer";
+  response.end(
+    `data: ${JSON.stringify({ id: "session-test", object: "chat.completion.chunk", created: 0, model: "mock", choices: [{ index: 0, delta: { role: "assistant", content: answer }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+  );
+});
+const children = new Set();
+try {
+  mock.listen(0, "127.0.0.1");
+  await once(mock, "listening");
+  const mockAddress = mock.address();
+  assert.ok(mockAddress && typeof mockAddress !== "string");
+  const database = join(directory, "sessions.sqlite");
+  const configPath = join(directory, "colonist.yaml");
+  await writeFile(
+    configPath,
+    `apiVersion: cloud-colony/v1\nkind: Colonist\nmetadata:\n  id: session-test\n  description: Test durable sessions.\nmodel:\n  provider: litellm\n  id: mock\n  contextWindow: 65536\n  maxTokens: 1024\n  reasoning: false\nserver:\n  port: 0\nsessions:\n  storage:\n    kind: sqlite\n    path: ${database}\n`,
+  );
+  const env = {
+    ...process.env,
+    COLONIST_CONFIG: configPath,
+    COLONIST_BASE_URL: undefined,
+    LITELLM_BASE_URL: `http://127.0.0.1:${mockAddress.port}/v1`,
+    LITELLM_API_KEY: "fixture-key",
+  };
+  const base = resolve("dist/agents/colonist/index.js");
+  const versionHeaders = { "content-type": "application/json", "A2A-Version": "1.0" };
+
+  async function startColonist() {
+    const child = spawn(process.execPath, [base], {
+      cwd: process.cwd(),
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    children.add(child);
+    const exited = once(child, "exit");
+    let output = "";
+    let errors = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      output += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      errors += chunk;
+    });
+    const started = Promise.withResolvers();
+    child.stdout.on("data", (chunk) => {
+      if (`${chunk}`.includes("A2A listening")) started.resolve();
+    });
+    await Promise.race([
+      started.promise,
+      exited.then(() => assert.fail(errors || output)),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("Colonist did not start")), 10_000).unref(),
+      ),
+    ]);
+    const port = Number(output.match(/A2A listening on port (\d+)/u)?.[1]);
+    assert.ok(port > 0);
+    return { child, exited, getErrors: () => errors, origin: `http://127.0.0.1:${port}/` };
+  }
+
+  async function rpc(origin, method, params, id = method) {
+    const response = await fetch(origin, {
+      method: "POST",
+      headers: versionHeaders,
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    });
+    return await response.json();
+  }
+
+  async function send(
+    origin,
+    messageId,
+    text,
+    contextId = "",
+    referenceTaskIds = [],
+    returnImmediately = true,
+  ) {
+    return await rpc(
+      origin,
+      "SendMessage",
+      {
+        message: {
+          messageId,
+          role: "ROLE_USER",
+          parts: [{ text }],
+          contextId,
+          taskId: "",
+          referenceTaskIds,
+          extensions: [],
+        },
+        configuration: { returnImmediately },
+      },
+      messageId,
+    );
+  }
+
+  let colonist = await startColonist();
+  const accepted = await send(colonist.origin, "recover-me", "hello");
+  const receipt = accepted.result?.task;
+  assert.ok(receipt?.id, JSON.stringify(accepted));
+  assert.equal(receipt.status?.state, "TASK_STATE_SUBMITTED");
+  const firstModelRequest = await firstRequest.promise;
+  assert.equal(firstModelRequest.messages.filter(({ role }) => role === "user").length, 1);
+
+  const deadline = Date.now() + 10_000;
+  let working;
+  while (Date.now() < deadline) {
+    working = await rpc(
+      colonist.origin,
+      "GetTask",
+      {
+        tenant: "",
+        id: receipt.id,
+        historyLength: 0,
+      },
+      "working",
+    );
+    if (working.result?.status?.state === "TASK_STATE_WORKING") break;
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
+  }
+  assert.equal(working?.result?.status?.state, "TASK_STATE_WORKING", JSON.stringify(working));
+
+  colonist.child.kill("SIGKILL");
+  await colonist.exited;
+  children.delete(colonist.child);
+  if (faultMode === "missing-submission") {
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(database);
+    try {
+      assert.equal(
+        db.prepare("SELECT COUNT(*) AS count FROM colony_turns WHERE outcome IS NULL").get().count,
+        1,
+      );
+      assert.ok(
+        db.prepare("SELECT submission_id FROM colony_turns WHERE message_id = ?").get("recover-me")
+          .submission_id,
+      );
+      db.prepare("UPDATE colony_turns SET submission_id = NULL WHERE message_id = ?").run(
+        "recover-me",
+      );
+    } finally {
+      db.close();
+    }
+  } else {
+    assert.equal(faultMode, "recorded");
+  }
+  releaseFirst.resolve();
+
+  colonist = await startColonist();
+  const newer = await send(colonist.origin, "newer-turn", "newer turn", receipt.contextId);
+  assert.ok(newer.result?.task?.id, JSON.stringify(newer));
+  const newerDeadline = Date.now() + 10_000;
+  let newerTask;
+  while (Date.now() < newerDeadline) {
+    newerTask = await rpc(
+      colonist.origin,
+      "GetTask",
+      {
+        tenant: "",
+        id: newer.result.task.id,
+      },
+      "newer",
+    );
+    if (newerTask.result?.status?.state === "TASK_STATE_COMPLETED") break;
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
+  }
+  assert.equal(
+    newerTask?.result?.status?.state,
+    "TASK_STATE_COMPLETED",
+    `requests=${upstreamRequests}: ${JSON.stringify(newerTask)}`,
+  );
+  assert.equal(newerTask.result.status.message.parts[0].text, "newer answer");
+  const client = spawn(
+    process.execPath,
+    [resolve("dist/cli/a2a-client.js"), colonist.origin, "--resume", receipt.id],
+    { cwd: process.cwd(), env, stdio: ["pipe", "pipe", "pipe"] },
+  );
+  children.add(client);
+  const clientExited = once(client, "close");
+  let clientOutput = "";
+  let clientErrors = "";
+  client.stdout.setEncoding("utf8").on("data", (chunk) => {
+    clientOutput += chunk;
+  });
+  client.stderr.setEncoding("utf8").on("data", (chunk) => {
+    clientErrors += chunk;
+  });
+  client.stdin.end("/reply What did you say?\n/quit\n");
+  const killedClient = setTimeout(() => client.kill("SIGKILL"), 20_000);
+  try {
+    assert.deepEqual(await clientExited, [0, null], clientErrors);
+  } finally {
+    clearTimeout(killedClient);
+    children.delete(client);
+  }
+  assert.equal(clientOutput, "first answer\nreply answer\n");
+  const replyReceipt = clientErrors.match(/Task ([0-9a-f-]+); resume with --resume \1/u);
+  assert.ok(replyReceipt, clientErrors);
+  assert.notEqual(replyReceipt[1], receipt.id);
+
+  const completed = await rpc(
+    colonist.origin,
+    "GetTask",
+    {
+      tenant: "",
+      id: receipt.id,
+    },
+    "completed",
+  );
+  assert.equal(completed.result?.status?.state, "TASK_STATE_COMPLETED");
+  const stableAnswerId = completed.result.status.message.messageId;
+  assert.ok(stableAnswerId);
+  const replied = await rpc(
+    colonist.origin,
+    "GetTask",
+    {
+      tenant: "",
+      id: replyReceipt[1],
+    },
+    "replied",
+  );
+  assert.equal(replied.result?.status?.state, "TASK_STATE_COMPLETED");
+  assert.equal(replied.result.status.message.parts[0].text, "reply answer");
+  assert.equal(
+    upstreamRequests,
+    4,
+    "interrupted attempt, resumed settlement, newer turn, and reply",
+  );
+
+  const duplicates = await Promise.all([
+    send(colonist.origin, "recover-me", "hello", receipt.contextId),
+    send(colonist.origin, "recover-me", "hello", receipt.contextId),
+  ]);
+  for (const duplicate of duplicates) {
+    assert.equal(duplicate.result?.task?.id, receipt.id);
+    assert.equal(duplicate.result?.task?.contextId, receipt.contextId);
+    assert.equal(duplicate.result?.task?.status?.message?.messageId, stableAnswerId);
+  }
+  const changed = await send(colonist.origin, "recover-me", "changed", receipt.contextId);
+  assert.ok(changed.error, "reusing a message ID with different text is malformed");
+  const missing = await rpc(
+    colonist.origin,
+    "GetTask",
+    { tenant: "", id: "missing-task" },
+    "missing",
+  );
+  assert.ok(missing.error);
+  assert.equal(upstreamRequests, 4, "duplicates and malformed retries do not submit model work");
+
+  const unknownReference = await send(
+    colonist.origin,
+    "unknown-ref",
+    "do not run",
+    receipt.contextId,
+    ["missing-task"],
+  );
+  assert.ok(unknownReference.error);
+  assert.equal(upstreamRequests, 4);
+
+  const unrelated = await send(colonist.origin, "unrelated-context", "unrelated question");
+  assert.ok(unrelated.result?.task?.id, JSON.stringify(unrelated));
+  const unrelatedDeadline = Date.now() + 10_000;
+  let unrelatedTask;
+  while (Date.now() < unrelatedDeadline) {
+    unrelatedTask = await rpc(
+      colonist.origin,
+      "GetTask",
+      {
+        tenant: "",
+        id: unrelated.result.task.id,
+      },
+      "unrelated",
+    );
+    if (unrelatedTask.result?.status?.state === "TASK_STATE_COMPLETED") break;
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
+  }
+  assert.equal(unrelatedTask?.result?.status?.state, "TASK_STATE_COMPLETED");
+  assert.equal(upstreamRequests, 5);
+  const unrelatedPayload = await rpc(
+    colonist.origin,
+    "GetTask",
+    {
+      tenant: "",
+      id: unrelated.result.task.id,
+    },
+    "unrelated-complete",
+  );
+  assert.equal(unrelatedPayload.result?.contextId === receipt.contextId, false);
+
+  const foreignReference = await send(
+    colonist.origin,
+    "foreign-ref",
+    "do not run",
+    unrelatedTask.result.contextId,
+    [receipt.id],
+  );
+  assert.ok(foreignReference.error);
+  const multipleReferences = await send(
+    colonist.origin,
+    "multiple-refs",
+    "do not run",
+    receipt.contextId,
+    [receipt.id, replyReceipt[1]],
+  );
+  assert.ok(multipleReferences.error);
+  assert.equal(upstreamRequests, 5);
+
+  const pending = await send(
+    colonist.origin,
+    "pending-target",
+    "pending request",
+    receipt.contextId,
+  );
+  assert.ok(pending.result?.task?.id, JSON.stringify(pending));
+  await pendingRequest.promise;
+  const pendingStatus = await rpc(
+    colonist.origin,
+    "GetTask",
+    { tenant: "", id: pending.result.task.id, historyLength: 0 },
+    "pending-status",
+  );
+  assert.equal(pendingStatus.result?.status?.state, "TASK_STATE_WORKING");
+  const pendingReference = await send(
+    colonist.origin,
+    "pending-ref",
+    "do not run",
+    receipt.contextId,
+    [pending.result.task.id],
+  );
+  assert.ok(pendingReference.error);
+  assert.equal(upstreamRequests, 6);
+  releasePending.resolve();
+  const pendingDeadline = Date.now() + 10_000;
+  let pendingComplete;
+  while (Date.now() < pendingDeadline) {
+    pendingComplete = await rpc(
+      colonist.origin,
+      "GetTask",
+      { tenant: "", id: pending.result.task.id },
+      "pending-complete",
+    );
+    if (pendingComplete.result?.status?.state === "TASK_STATE_COMPLETED") break;
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
+  }
+  assert.equal(pendingComplete?.result?.status?.state, "TASK_STATE_COMPLETED");
+
+  const failed = await send(colonist.origin, "failed-target", "fail me", receipt.contextId);
+  assert.ok(failed.result?.task?.id, JSON.stringify(failed));
+  const failedDeadline = Date.now() + 10_000;
+  let failedTask;
+  while (Date.now() < failedDeadline) {
+    failedTask = await rpc(
+      colonist.origin,
+      "GetTask",
+      { tenant: "", id: failed.result.task.id },
+      "failed",
+    );
+    if (failedTask.result?.status?.state === "TASK_STATE_FAILED") break;
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
+  }
+  assert.equal(failedTask?.result?.status?.state, "TASK_STATE_FAILED");
+  const failedReference = await send(
+    colonist.origin,
+    "failed-ref",
+    "do not run",
+    receipt.contextId,
+    [failed.result.task.id],
+  );
+  assert.ok(failedReference.error);
+  assert.equal(upstreamRequests, 7);
+
+  const blocking = await send(
+    colonist.origin,
+    "blocking-turn",
+    "blocking turn",
+    receipt.contextId,
+    [],
+    false,
+  );
+  const blockingTask = blocking.result?.task;
+  assert.equal(blockingTask?.status?.state, "TASK_STATE_COMPLETED", JSON.stringify(blocking));
+  assert.equal(blockingTask.status.message.parts[0].text, "persisted answer");
+  assert.equal(upstreamRequests, 8);
+
+  const unknownResume = spawn(
+    process.execPath,
+    [resolve("dist/cli/a2a-client.js"), colonist.origin, "--resume", "not-a-task"],
+    { cwd: process.cwd(), env, stdio: ["pipe", "pipe", "pipe"] },
+  );
+  children.add(unknownResume);
+  const unknownResumeExited = once(unknownResume, "close");
+  let unknownResumeOutput = "";
+  let unknownResumeErrors = "";
+  unknownResume.stdout.setEncoding("utf8").on("data", (chunk) => {
+    unknownResumeOutput += chunk;
+  });
+  unknownResume.stderr.setEncoding("utf8").on("data", (chunk) => {
+    unknownResumeErrors += chunk;
+  });
+  unknownResume.stdin.end("must not be accepted\n");
+  const unknownResumeDeadline = setTimeout(() => unknownResume.kill("SIGKILL"), 5_000);
+  try {
+    assert.deepEqual(await unknownResumeExited, [1, null], unknownResumeErrors);
+  } finally {
+    clearTimeout(unknownResumeDeadline);
+    children.delete(unknownResume);
+  }
+  assert.equal(unknownResumeOutput, "");
+  assert.equal(upstreamRequests, 8, "unknown resume IDs do not accept queued input");
+
+  colonist.child.kill("SIGTERM");
+  assert.deepEqual(await colonist.exited, [0, null], colonist.getErrors());
+  children.delete(colonist.child);
+} finally {
+  releaseFirst.resolve();
+  releasePending.resolve();
+  for (const child of children) child.kill("SIGKILL");
+  await Promise.all([...children].map((child) => once(child, "exit").catch(() => undefined)));
+  mock.closeAllConnections();
+  await new Promise((resolveClose) => mock.close(resolveClose));
+  await rm(directory, { recursive: true, force: true });
+}
