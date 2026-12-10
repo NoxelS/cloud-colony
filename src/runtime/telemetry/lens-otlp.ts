@@ -78,6 +78,7 @@ export class LensOtlpTelemetry implements TelemetryContext {
     private readonly endpoint: string,
     private readonly apiKey: string,
     private readonly serviceName: string,
+    private readonly exportTimeoutMs = 10_000,
   ) {}
 
   startSpan<T>(
@@ -217,7 +218,7 @@ export class LensOtlpTelemetry implements TelemetryContext {
         method: "POST",
         headers: { authorization: `Bearer ${this.apiKey}`, "content-type": "application/json" },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(this.exportTimeoutMs),
       });
     } catch (error) {
       const detail = error instanceof Error ? error.message : "Network request failed.";

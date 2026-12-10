@@ -71,7 +71,11 @@ assert.ok(
   hasAllLabels(template.metadata.labels, instanceLabels),
   "the pod template must carry the instance labels",
 );
-assert.equal(pod.terminationGracePeriodSeconds, 40, "terminationGracePeriodSeconds must be 40");
+assert.equal(
+  pod.terminationGracePeriodSeconds,
+  620,
+  "terminationGracePeriodSeconds must be 620: above the 610-second shutdown drain",
+);
 assert.equal(pod.securityContext.runAsNonRoot, true, "runAsNonRoot must be true");
 assert.ok(
   pod.securityContext.runAsUser && pod.securityContext.runAsGroup,

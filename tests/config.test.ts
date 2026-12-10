@@ -439,3 +439,125 @@ it("bounds LiteLLM prompt version and environment", () => {
     expect(() => parseConfig(file, source)).toThrow(/prompt\.litellm/u);
   }
 });
+
+it("applies the model and runtime limit defaults", () => {
+  const config = parseConfig(write("colonist.yaml", valid), valid);
+  expect(config.model).toMatchObject({
+    contextWindow: 131_072,
+    maxTokens: 16_384,
+    reasoning: "auto",
+    thinkingLevel: "medium",
+    compat: { maxTokensField: "max_tokens" },
+  });
+  expect(config.runtime).toEqual({
+    stream: { timeoutMs: 600_000, maxRetries: 3, maxRetryDelayMs: 60_000 },
+    retry: { enabled: false, maxRetries: 3, baseDelayMs: 2_000, maxAgentDelayMs: 60_000 },
+    compaction: { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 },
+    shutdown: { drainTimeoutMs: 610_000 },
+    telemetry: { exportTimeoutMs: 10_000 },
+    modelInfoTimeoutMs: 5_000,
+  });
+});
+
+it("accepts auto for the three resolvable limits", () => {
+  const source = valid.replace(
+    "  name: Qwen 4 35B A3B\n",
+    "  name: Qwen 4 35B A3B\n  contextWindow: auto\n  maxTokens: auto\n  reasoning: auto\n",
+  );
+  const config = parseConfig(write("colonist.yaml", source), source);
+  expect(config.model).toMatchObject({
+    contextWindow: "auto",
+    maxTokens: "auto",
+    reasoning: "auto",
+  });
+});
+
+it("rejects a maxTokens that leaves no answer room in the context window", () => {
+  const source = `${valid.replace(
+    "  name: Qwen 4 35B A3B\n",
+    "  name: Qwen 4 35B A3B\n  contextWindow: 32768\n  maxTokens: 20000\n",
+  )}runtime:
+  compaction:
+    keepRecentTokens: 1000
+`;
+  expect(() => parseConfig(write("colonist.yaml", source), source)).toThrow(
+    /model\.maxTokens: must be at most contextWindow - runtime\.compaction\.reserveTokens \(16384\)\./u,
+  );
+});
+
+it("rejects a compaction keep window that does not fit the context window", () => {
+  const source = valid.replace(
+    "  name: Qwen 4 35B A3B\n",
+    "  name: Qwen 4 35B A3B\n  contextWindow: 30000\n  maxTokens: 100\n",
+  );
+  expect(() => parseConfig(write("colonist.yaml", source), source)).toThrow(
+    /runtime\.compaction\.keepRecentTokens: must leave runtime\.compaction\.reserveTokens room within model\.contextWindow \(13616\)\./u,
+  );
+});
+
+it("accepts a compaction keep window larger than the context when compaction is off", () => {
+  const source = valid.replace(
+    "  name: Qwen 4 35B A3B\n",
+    "  name: Qwen 4 35B A3B\n  contextWindow: 30000\n  maxTokens: 100\n",
+  );
+  const config = parseConfig(
+    write("colonist.yaml", `${source}runtime:\n  compaction:\n    enabled: false\n`),
+    `${source}runtime:\n  compaction:\n    enabled: false\n`,
+  );
+  expect(config.runtime.compaction.enabled).toBe(false);
+});
+
+it("rejects a thinking budget that leaves too little answer room", () => {
+  const source = valid.replace(
+    "  name: Qwen 4 35B A3B\n",
+    `  name: Qwen 4 35B A3B
+  maxTokens: 4096
+  thinkingBudgets:
+    medium: 4096
+  compat:
+    thinkingTokenBudgetField: thinking_budget
+`,
+  );
+  expect(() => parseConfig(write("colonist.yaml", source), source)).toThrow(
+    /model\.thinkingBudgets\.medium: must leave at least 1024 answer tokens under model\.maxTokens\./u,
+  );
+});
+
+it("rejects thinkingBudgets without a provider field", () => {
+  const source = valid.replace(
+    "  name: Qwen 4 35B A3B\n",
+    "  name: Qwen 4 35B A3B\n  thinkingBudgets:\n    medium: 2048\n",
+  );
+  expect(() => parseConfig(write("colonist.yaml", source), source)).toThrow(
+    /model\.thinkingBudgets: needs model\.compat\.thinkingTokenBudgetField to name the provider request field\./u,
+  );
+});
+
+it("rejects a shutdown drain below the stream timeout", () => {
+  const source = `${valid}runtime:
+  stream:
+    timeoutMs: 1000
+  shutdown:
+    drainTimeoutMs: 500
+`;
+  expect(() => parseConfig(write("colonist.yaml", source), source)).toThrow(
+    /runtime\.shutdown\.drainTimeoutMs: must be at least runtime\.stream\.timeoutMs\./u,
+  );
+});
+
+it("skips the cross-field checks for an auto context window", () => {
+  const source = valid.replace(
+    "  name: Qwen 4 35B A3B\n",
+    "  name: Qwen 4 35B A3B\n  contextWindow: auto\n  maxTokens: 999999\n",
+  );
+  expect(parseConfig(write("colonist.yaml", source), source).model.maxTokens).toBe(999_999);
+});
+
+it("defaults the peers timeouts", () => {
+  const source = `${valid}capabilities:\n  peers:\n    allow: [hello-world]\n`;
+  const config = parseConfig(write("colonist.yaml", source), source);
+  expect(config.capabilities?.peers).toMatchObject({
+    discoveryTimeoutMs: 5_000,
+    requestTimeoutMs: 600_000,
+  });
+});

@@ -17,8 +17,11 @@ authorizes it per virtual key. A config-driven colonist cannot have its model ha
   the colonist's key must be allowed to call it;
 - `name` is an optional display label and defaults to `model.id`; it never selects the model.
 
-The runtime still owns the request shape: 128 output tokens, a 32,768-token context window, a
-30-second timeout, and retries disabled. Those are constants, not configuration.
+The request shape is configuration too. `model.contextWindow` (default 131072),
+`model.maxTokens` (default 16384), `model.reasoning`, `model.thinkingLevel`, and `model.compat`
+describe the backend, and `runtime` carries the stream timeout (600 seconds), provider retries,
+durable retry, compaction, shutdown drain, and telemetry export budgets. `contextWindow`,
+`maxTokens`, and `reasoning` may be `auto`, which is read from LiteLLM `GET /model/info` at boot.
 
 The config schema does not validate `model.id` against LiteLLM. A config naming an unknown alias
 parses and boots, and LiteLLM rejects the request.

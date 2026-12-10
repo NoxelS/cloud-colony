@@ -144,7 +144,11 @@ it("requires peers to name a peer before the config is valid", () => {
     /capabilities\.peers\.allow: must name at least one peer\./u,
   );
   const named = parse(`${base}capabilities:\n  peers:\n    allow: [researcher]\n`);
-  expect(named.capabilities?.peers).toEqual({ allow: ["researcher"] });
+  expect(named.capabilities?.peers).toEqual({
+    allow: ["researcher"],
+    discoveryTimeoutMs: 5_000,
+    requestTimeoutMs: 600_000,
+  });
 });
 
 it("rejects a peer name that is not a path segment", () => {

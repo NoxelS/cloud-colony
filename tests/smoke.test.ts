@@ -31,6 +31,11 @@ it.each([
   "langfuse",
   "litellm",
   "inline",
+  "limits",
+  "auto",
+  "truncate",
+  "retry",
+  "timeout",
 ])("serves A2A requests with a mock LiteLLM endpoint: %s", async (mode) => {
   const result = await execFileAsync(process.execPath, ["tests/fixtures/colonist.mjs", mode], {
     cwd: root,
@@ -42,14 +47,15 @@ it.each([
 
 it("boots and serves with a model.id LiteLLM does not expose", async () => {
   // The mock accepts any model, so this proves boot and the request path never validate the alias.
-  // Rejecting an unknown alias is LiteLLM's job at request time.
+  // Rejecting an unknown alias is LiteLLM's job at request time. model.reasoning is auto, so the
+  // model-info lookup cannot resolve it and boot reports one warning on stderr.
   const result = await execFileAsync(process.execPath, ["tests/fixtures/colonist.mjs", "success"], {
     cwd: root,
     encoding: "utf8",
     timeout: 10_000,
     env: { ...process.env, SMOKE_MODEL_ID: "no-such-alias" },
   });
-  expect(result.stderr).toBe("");
+  expect(result.stderr).toContain("model.reasoning: auto fell back to off");
 });
 
 it("fails boot with one line when the prompt file is missing", () => {

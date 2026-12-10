@@ -3,7 +3,12 @@ import { resolve } from "node:path";
 import { toJSONSchema } from "zod";
 import { compose } from "../runtime/capabilities/compose.js";
 import { type InterpolationRecord, loadConfigDetail } from "../runtime/config/load.js";
-import { colonistSchema, type PromptConfig } from "../runtime/config/schema.js";
+import {
+  type ColonistConfig,
+  colonistSchema,
+  type PromptConfig,
+} from "../runtime/config/schema.js";
+import { resolveModelSettings } from "../runtime/llm/model-settings.js";
 import { promptEgress, promptUrlLabel } from "../runtime/llm/prompt-http.js";
 import { resolvePromptFile } from "../runtime/llm/prompt-source.js";
 import { runSandboxCommand, sandboxUsage } from "./sandbox/index.js";
@@ -20,6 +25,8 @@ function usage(): string {
     "",
     "Note: the JSON schema cannot express the server.baseUrl origin refinement",
     "(HTTP/HTTPS origin with no path, query, or fragment); config check enforces it.",
+    "config check validates literal limits only; auto limits are resolved by boot and",
+    "config explain.",
   ].join("\n");
 }
 
@@ -65,12 +72,13 @@ function joinPath(base: string, key: string | number): string {
   return base ? `${base}.${key}` : String(key);
 }
 
-function explain(file: string): void {
+async function explain(file: string): Promise<void> {
   const { config, interpolated } = loadConfigDetail(file);
   const composition = compose(config.capabilities, { env: process.env, config });
   const enabled = composition.enabled.map(({ id }) => id);
   console.log(`Resolved config: ${file}`);
   console.log(JSON.stringify(redact(config, interpolated, ""), null, 2));
+  await printLimits(config);
   console.log(
     `Capabilities: ${enabled.length > 0 ? enabled.join(", ") : "none (text generation only)."}`,
   );
@@ -88,6 +96,28 @@ function explain(file: string): void {
     }`,
   );
   printPromptSummary(config.prompt, file, interpolated);
+}
+
+/**
+ * The effective model and harness limits. `auto` needs `GET /model/info`, and the command stays
+ * usable offline, so an unreachable gateway is reported as unresolved instead of failing.
+ */
+async function printLimits(config: ColonistConfig): Promise<void> {
+  const { model, runtime } = config;
+  let line = `Model: ${model.id}`;
+  try {
+    const resolved = await resolveModelSettings(model, runtime, process.env);
+    line += ` (context ${resolved.contextWindow}, max output ${resolved.maxTokens}, reasoning ${
+      resolved.reasoning ? "on" : "off"
+    }, thinking ${resolved.thinkingLevel}).`;
+    if (resolved.warning) line += ` ${resolved.warning}`;
+  } catch (error) {
+    line += ` (limits unresolved: ${error instanceof Error ? error.message : "an unknown error"}).`;
+  }
+  console.log(line);
+  console.log(
+    `Harness: stream timeout ${runtime.stream.timeoutMs}ms, provider retries ${runtime.stream.maxRetries}, durable retry ${runtime.retry.enabled ? "on" : "off"}, compaction ${runtime.compaction.reserveTokens}/${runtime.compaction.keepRecentTokens} tokens, shutdown drain ${runtime.shutdown.drainTimeoutMs}ms, telemetry ${runtime.telemetry.exportTimeoutMs}ms.`,
+  );
 }
 
 /**
@@ -162,7 +192,7 @@ async function main(argv: string[]): Promise<void> {
     const verb = rest[0];
     const file = requirePath(`config ${verb}`, rest[1]);
     if (verb === "explain") {
-      explain(file);
+      await explain(file);
       return;
     }
     loadConfigDetail(file);

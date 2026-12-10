@@ -15,8 +15,20 @@ model:
   provider: litellm
   id: qwen4-35b-a3b
   name: Qwen 4 35B A3B
+  contextWindow: auto
+  maxTokens: auto
+  reasoning: auto
+  thinkingLevel: medium
+  compat:
+    maxTokensField: max_tokens
+    thinkingFormat: qwen
+    thinkingTokenBudgetField: thinking_budget
 server:
   port: 8080
+runtime:
+  stream:
+    timeoutMs: 600000
+    maxRetries: 3
 # prompt:
 #   file: prompts/roleplay.md
 # capabilities:
@@ -51,16 +63,81 @@ same image.
 
 ### `model`
 
-| Field      | Required | Rules                                                                                                                                                          |
-| ---------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider` | yes      | `litellm`. No other provider is wired.                                                                                                                         |
-| `id`       | yes      | The LiteLLM `model_name` sent with every request. It must match an entry in LiteLLM's `model_list`, and the colonist's virtual key must be allowed to call it. |
-| `name`     | no       | Display label only. Defaults to `model.id`. It does not select the model.                                                                                      |
+| Field                           | Required | Rules                                                                                                                                                          |
+| ------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`                      | yes      | `litellm`. No other provider is wired.                                                                                                                         |
+| `id`                            | yes      | The LiteLLM `model_name` sent with every request. It must match an entry in LiteLLM's `model_list`, and the colonist's virtual key must be allowed to call it. |
+| `name`                          | no       | Display label only. Defaults to `model.id`. It does not select the model.                                                                                      |
+| `contextWindow`                 | no       | Context window in tokens, or `auto`. Defaults to `131072`.                                                                                                     |
+| `maxTokens`                     | no       | Maximum output tokens per request, or `auto`. Defaults to `16384`.                                                                                             |
+| `reasoning`                     | no       | `true`, `false`, or `auto`. Defaults to `auto`.                                                                                                                |
+| `thinkingLevel`                 | no       | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Defaults to `medium`.                                                                            |
+| `thinkingBudgets`               | no       | Token budget per thinking level: `minimal`, `low`, `medium`, `high`. Needs `compat.thinkingTokenBudgetField`.                                                  |
+| `thinkingLevelMap`              | no       | Maps a thinking level to a provider value, or `null` for unsupported.                                                                                          |
+| `compat`                        | no       | Field-by-field overrides of pi-ai's OpenAI-completions compatibility.                                                                                          |
+| `samplingParams`                | no       | Extra request parameters merged last, so they override named fields.                                                                                           |
+| `samplingParamsByThinkingLevel` | no       | Per-thinking-level sampling parameters; higher precedence than `thinkingBudgets`.                                                                              |
 
-`model.id` is not checked against LiteLLM at boot; an unknown alias parses and starts, and LiteLLM
-rejects the request. The token budget, context window, and request timeout are runtime constants,
-not config fields: 128 output tokens, a 32,768-token context window, a 30-second request timeout,
-and retries disabled.
+`model.id` is not checked against LiteLLM at boot in `config check`: an unknown alias parses. Boot
+and `config explain` resolve `auto` and then report that LiteLLM did not list the model.
+
+Precedence: a literal YAML value (after `${ENV}` interpolation) always wins. `auto` reads
+`GET /model/info` at the LiteLLM proxy root, using `LITELLM_BASE_URL` and `LITELLM_API_KEY`:
+- `contextWindow` reads `model_info.max_input_tokens`;
+- `maxTokens` reads `model_info.max_output_tokens`, falling back to `model_info.max_tokens`;
+- `reasoning` reads `model_info.supports_reasoning`.
+
+In pinned LiteLLM 1.110.x `/model/info` is an admin endpoint: a colonist key without proxy-admin
+view receives HTTP 403, and an `auto` context window or output cap then fails boot. Grant the key
+that view, or set `contextWindow` and `maxTokens` literally and keep only `reasoning: auto`.
+
+A missing context window or output cap fails boot with the field to set explicitly. A missing
+reasoning flag only turns thinking off and prints one warning. For a model whose provider limits are
+lower than the defaults, set `contextWindow`/`maxTokens` explicitly or use `auto`; an output cap
+above the provider's is a provider error, not a colonist error.
+
+`compat` exists because a gateway in front of many backends cannot be recognized from its URL.
+`maxTokensField` defaults to `max_tokens`. `thinkingFormat` tells pi-ai how to send thinking
+(`enable_thinking` for `qwen`, for example), and `thinkingTokenBudgetField` names the top-level
+field that carries a `thinkingBudgets` value (`thinking_budget` for Qwen, DashScope, and SGLang;
+`thinking_token_budget` for vLLM; `thinking_budget_tokens` for llama.cpp). A `thinkingBudgets` entry
+without that field is rejected at parse time.
+
+pi-ai also guesses `supportsDeveloperRole` from the base URL, and guesses yes for any gateway it
+does not recognize while reasoning is on, which sends the instructions as a `developer` message
+instead of a `system` message. Non-OpenAI backends behind LiteLLM often reject that role, so the
+reference config pins `supportsDeveloperRole: false`.
+
+### `runtime`
+
+Optional; every block defaults, so omitting it gives the values below.
+
+Each block defaults, so omitting `runtime` gives these values:
+- `stream.timeoutMs` (600000): one model request.
+- `stream.maxRetries` (3): provider retries for a transient failure (408, 409, 429, 5xx, network).
+- `stream.maxRetryDelayMs` (60000): cap on a server-requested retry delay.
+- `retry.enabled` (false): pi-durable retry of a failed run. Opt-in: a retry can follow a committed partial.
+- `retry.maxRetries` (3): attempts when `retry.enabled` is true.
+- `retry.baseDelayMs` (2000): first backoff step.
+- `retry.maxAgentDelayMs` (60000): cap on the agent-requested delay.
+- `compaction.enabled` (true): threshold and overflow compaction.
+- `compaction.reserveTokens` (16384): answer room; generation compacts above `contextWindow` minus this value.
+- `compaction.keepRecentTokens` (20000): approximate context a summary keeps verbatim.
+- `shutdown.drainTimeoutMs` (610000): how long a shutdown waits for in-flight requests; at least `stream.timeoutMs`.
+- `telemetry.exportTimeoutMs` (10000): one OTLP export.
+- `modelInfoTimeoutMs` (5000): one `GET /model/info` lookup at boot.
+
+Cross-field checks run twice. `config check` validates literal values only and never reaches the
+network: `maxTokens + compaction.reserveTokens` and `compaction.keepRecentTokens + reserveTokens`
+must fit inside `contextWindow`, a thinking budget must leave 1024 answer tokens under `maxTokens`,
+`thinkingBudgets` requires `compat.thinkingTokenBudgetField`, and `shutdown.drainTimeoutMs` must be at
+least `stream.timeoutMs`. Boot and `config explain` resolve `auto` first and then run the same checks
+on the effective values, so a resolved combination that does not fit fails there.
+
+The stream timeout covers one request. A reply that reaches `maxTokens` still returns its text with
+`[Response truncated: the model reached model.maxTokens=<n> before finishing. ...]` appended; a
+request that ends in a provider error, in an abort, or with no answer at all raises one error that
+names the limit to change, never the provider's own message or a credential.
 
 ### `server`
 
@@ -187,10 +264,12 @@ capabilities:
     # gatewayBaseUrl: http://litellm.litellm.svc.cluster.local:4000
 ```
 
-| Field            | Required | Rules                                                                                                                                                      |
-| ---------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `allow`          | yes      | At least one peer. Each name uses lowercase letters, digits, and hyphens, and may not repeat. It becomes a URL path segment at the gateway and a skill id. |
-| `gatewayBaseUrl` | no       | HTTP(S) origin. Defaults to the origin of `LITELLM_BASE_URL` with its path dropped.                                                                        |
+| Field                | Required | Rules                                                                                                                                                      |
+| -------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `allow`              | yes      | At least one peer. Each name uses lowercase letters, digits, and hyphens, and may not repeat. It becomes a URL path segment at the gateway and a skill id. |
+| `gatewayBaseUrl`     | no       | HTTP(S) origin. Defaults to the origin of `LITELLM_BASE_URL` with its path dropped.                                                                        |
+| `discoveryTimeoutMs` | no       | Shared budget for fetching every allowed peer's card at boot. Defaults to `5000`.                                                                          |
+| `requestTimeoutMs`   | no       | Budget for one delegated message. A peer runs its own model request, so it defaults to `600000`.                                                           |
 
 Enabling peers declares the secret `LITELLM_API_KEY` (already required by the runtime) and adds no
 egress beyond LiteLLM unless `gatewayBaseUrl` names another origin. At boot the colonist fetches
@@ -229,8 +308,10 @@ pnpm colonist schema --out schema.json
   config (with environment-derived values masked), the enabled capability ids, the required secret
   names, the required egress as `host:port` pairs, and the prompt source. For a file prompt it
   prints the resolved path; for a URL prompt it prints the prompt egress as `host:port`. Basic-auth
-  and header values are always masked. It never reads or fetches the prompt content, so the command
-  stays offline. It fails on an unimplemented capability or a missing declared secret, exactly as
+  and header values are always masked. It never reads or fetches the prompt content. It also prints
+  the effective model limits and the harness limits. Resolving `auto` needs `GET /model/info`, so
+  without a reachable gateway the model line reports `limits unresolved: <reason>` and the command
+  still exits 0. It fails on an unimplemented capability or a missing declared secret, exactly as
   boot would.
 - `schema` prints the draft 2020-12 JSON schema. The schema cannot express the HTTP(S)-origin
   refinement on `server.baseUrl`/`gatewayBaseUrl`; `config check` enforces it.

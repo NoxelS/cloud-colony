@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { capabilitiesSchema, describeCapabilitiesError } from "../capabilities/schema.js";
+import { limitIssues, modelLimitsSchema, runtimeLimitsSchema } from "../llm/limits.js";
 import {
   DEFAULT_PROMPT_MAX_BYTES,
   DEFAULT_PROMPT_TIMEOUT_MS,
@@ -7,6 +8,8 @@ import {
   MAX_PROMPT_TIMEOUT_MS,
 } from "../llm/prompt-limits.js";
 import { isHttpOrigin, originHint } from "../utils/origin.js";
+
+export type { ModelLimitsConfig, RuntimeLimitsConfig } from "../llm/limits.js";
 
 const promptSourceKeys = ["file", "url", "litellm"] as const;
 
@@ -240,11 +243,12 @@ export const colonistSchema = z
           description:
             "Human-readable label for display only. Defaults to model.id. It does not select the model; model.id does.",
         }),
+        ...modelLimitsSchema.shape,
       })
       .strict()
       .meta({
         description:
-          "Model identity. The provider and id select the model; the name is an optional display label. The token budget stays hardcoded in the runtime.",
+          "Model identity and limits. The provider and id select the model; the name is an optional display label. contextWindow, maxTokens, and reasoning may be auto, resolved from LiteLLM GET /model/info at boot and by config explain.",
       }),
     server: z
       .object({
@@ -269,8 +273,28 @@ export const colonistSchema = z
       description:
         "Capabilities this colonist enables. Absence or an empty object means text generation only.",
     }),
+    runtime: runtimeLimitsSchema.meta({
+      description:
+        "Harness limits outside the model: stream timeout and retries, durable retry, compaction, shutdown drain, telemetry export, and the model-info lookup timeout.",
+    }),
   })
   .strict()
+  .superRefine((value, ctx) => {
+    // Only literal limits can be checked offline; an `auto` value is resolved at boot.
+    for (const issue of limitIssues({
+      contextWindow: value.model.contextWindow,
+      maxTokens: value.model.maxTokens,
+      thinkingBudgets: value.model.thinkingBudgets,
+      thinkingTokenBudgetField: value.model.compat.thinkingTokenBudgetField,
+      reserveTokens: value.runtime.compaction.reserveTokens,
+      keepRecentTokens: value.runtime.compaction.keepRecentTokens,
+      compactionEnabled: value.runtime.compaction.enabled,
+      streamTimeoutMs: value.runtime.stream.timeoutMs,
+      drainTimeoutMs: value.runtime.shutdown.drainTimeoutMs,
+    })) {
+      ctx.addIssue({ code: "custom", path: issue.path, message: issue.message });
+    }
+  })
   .meta({
     title: "Colonist",
     description: "Configuration of one colonist agent.",

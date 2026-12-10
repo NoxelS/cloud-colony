@@ -63,7 +63,7 @@ it("serves the committed golden card for the reference config, byte-stable acros
       createTextMessageHandler(card, async () => {
         throw new Error("The card test never sends a message.");
       }),
-    { port: 0, baseUrl: advertisedBaseUrl },
+    { port: 0, baseUrl: advertisedBaseUrl, shutdownTimeoutMs: 35_000 },
   );
   try {
     const url = `http://127.0.0.1:${server.port}/.well-known/agent-card.json`;
@@ -95,7 +95,7 @@ it("serves the contributed card through the real composition path", async () => 
       createTextMessageHandler(card, async () => {
         throw new Error("The card test never sends a message.");
       }),
-    { port: 0, baseUrl: advertisedBaseUrl },
+    { port: 0, baseUrl: advertisedBaseUrl, shutdownTimeoutMs: 35_000 },
   );
   try {
     const response = await fetch(`http://127.0.0.1:${server.port}/.well-known/agent-card.json`);

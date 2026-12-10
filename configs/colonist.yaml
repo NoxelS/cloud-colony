@@ -8,8 +8,48 @@ model:
   provider: litellm
   id: qwen4-35b-a3b
   name: Qwen 4 35B A3B
+  # auto reads GET /model/info on the LiteLLM proxy at boot. That endpoint is admin-gated in pinned
+  # LiteLLM 1.110.x: without proxy-admin view the lookup is HTTP 403 and boot fails for
+  # contextWindow/maxTokens. A proxy that cannot report a value does the same. Only reasoning falls
+  # back to off with a warning.
+  contextWindow: auto
+  maxTokens: auto
+  reasoning: auto
+  thinkingLevel: medium
+  compat:
+    maxTokensField: max_tokens
+    thinkingFormat: qwen
+    thinkingTokenBudgetField: thinking_budget
+    supportsReasoningEffort: false
+    # LiteLLM forwards to non-OpenAI backends, so the instructions stay a system message instead of
+    # a developer message, which many upstreams reject.
+    supportsDeveloperRole: false
 server:
   port: 8080
+
+# Harness limits. Defaults shown; raise them for a slower or larger model.
+# thinkingBudgets needs compat.thinkingTokenBudgetField above to name the provider request field.
+# runtime.retry is durable pi-durable retry: opt-in, and it can append a retry after a committed
+# partial answer. runtime.stream.maxRetries covers transient provider failures instead.
+runtime:
+  stream:
+    timeoutMs: 600000
+    maxRetries: 3
+    maxRetryDelayMs: 60000
+  retry:
+    enabled: false
+    maxRetries: 3
+    baseDelayMs: 2000
+    maxAgentDelayMs: 60000
+  compaction:
+    enabled: true
+    reserveTokens: 16384
+    keepRecentTokens: 20000
+  shutdown:
+    drainTimeoutMs: 610000
+  telemetry:
+    exportTimeoutMs: 10000
+  modelInfoTimeoutMs: 5000
 # Optional operator overlay appended after the image-owned base prompt. Set exactly one source.
 # A relative file path resolves against this file's directory. A URL source may read a text body
 # or a Langfuse text prompt; `format: langfuse` requires basicAuth or an Authorization header.
