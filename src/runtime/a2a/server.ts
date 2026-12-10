@@ -11,6 +11,8 @@ type CardMetadata = Omit<AgentCard, "supportedInterfaces">;
 export interface A2aServerOptions {
   readonly port: number;
   readonly baseUrl?: string;
+  /** How long a shutdown waits for in-flight requests before closing their connections. */
+  readonly shutdownTimeoutMs: number;
 }
 
 export interface A2aServerHandle {
@@ -73,7 +75,7 @@ export async function startA2aServer(
   app.post("/", rpc);
 
   function shutdown() {
-    const deadline = setTimeout(() => server.closeAllConnections(), 35_000);
+    const deadline = setTimeout(() => server.closeAllConnections(), options.shutdownTimeoutMs);
     deadline.unref();
     server.close(() => clearTimeout(deadline));
   }

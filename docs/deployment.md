@@ -13,7 +13,7 @@ snippet, and the Flux wiring. This page is the shape and the contract behind it.
 
 | Resource              | Rendered name                     | Shape                                                                                     |
 | --------------------- | --------------------------------- | ----------------------------------------------------------------------------------------- |
-| `Deployment`          | `colonist-colonist`               | One replica, image pinned by digest, two HTTP probes, 40-second grace period.             |
+| `Deployment`          | `colonist-colonist`               | One replica, image pinned by digest, two HTTP probes, 620-second grace period.            |
 | `Service`             | `colonist-colonist`               | `ClusterIP` on 8080, selector carries the instance label, never exposed.                  |
 | `ConfigMap`           | `colonist-colonist-config-<hash>` | Generated from `colonist.yaml`; the hash makes a config change roll the pods.             |
 | `CiliumNetworkPolicy` | `colonist-colonist`               | Ingress only from LiteLLM and host probes; egress only to LiteLLM, Lens, and cluster DNS. |
@@ -23,6 +23,9 @@ The Deployment:
   filesystem, all capabilities dropped, `allowPrivilegeEscalation: false`, and no service-account
   token;
 - requests 250m CPU / 128Mi and limits 1 CPU / 256Mi;
+- sets `terminationGracePeriodSeconds: 620`, above the 610-second `runtime.shutdown.drainTimeoutMs`
+  and the 600-second `runtime.stream.timeoutMs`; a consumer that lowers it below the drain can kill
+  an in-flight model stream during rollout;
 - mounts the ConfigMap read-only at `/etc/colonist` and sets `COLONIST_CONFIG=/etc/colonist/colonist.yaml`;
 - optionally mounts an operator prompt read-only beside the config; see
   [Mounting an operator prompt](#mounting-an-operator-prompt);
@@ -183,6 +186,10 @@ suffix and `environment` is a query parameter; change either in the ConfigMap to
 In pinned LiteLLM 1.110.x the endpoint is admin-gated. A key that only carries
 `metadata.prompts` receives HTTP 403, so grant the colonist's key the view the proxy requires or use
 the file or Langfuse source.
+
+The reference config asks for `contextWindow`, `maxTokens`, and `reasoning` as `auto`, which reads
+`GET /model/info` on the same admin-gated proxy. Without that view the lookup fails with HTTP 403 and
+boot stops; either grant the view or replace the `auto` limits with literals.
 
 ## Egress policy
 

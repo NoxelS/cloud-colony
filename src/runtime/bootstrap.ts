@@ -15,8 +15,9 @@ import {
 import { isToolsCapability } from "./capabilities/tools/index.js";
 import { configSourceLabel, loadConfigSource, resolveConfigSource } from "./config/load.js";
 import { readLiteLlmConfig } from "./litellm-config.js";
-import { createTextGenerator } from "./llm/client.js";
+import { createTextGenerator, ModelRequestError } from "./llm/client.js";
 import { createLiteLlmModel } from "./llm/model.js";
+import { resolveModelSettings } from "./llm/model-settings.js";
 import { buildColonyPrompt } from "./llm/prompt.js";
 import { createPromptSource, PromptStore } from "./llm/prompt-source.js";
 import { LensOtlpTelemetry } from "./telemetry/lens-otlp.js";
@@ -70,8 +71,9 @@ export async function bootstrap(argv: string[]): Promise<void> {
   // Compose before anything listens: a bad capability must never serve a card advertising it.
   const composition = compose(config.capabilities, { env: process.env, config });
   const { baseUrl, apiKey } = readLiteLlmConfig(process.env);
-  // The peers capability is the only one that reaches the network, and discovery happens after
-  // compose: a config without `capabilities.peers` never looks at the gateway.
+  // Discovery happens after compose: a config without `capabilities.peers` never looks at the
+  // gateway. The model info lookup below is the other boot-time request, and only `auto` limits
+  // make it.
   const peers = peersCapability(composition);
   const endpoint = process.env.LENS_OTLP_ENDPOINT?.trim();
   const tracingKey = process.env.LITELLM_TRACING_KEY?.trim();
@@ -79,7 +81,12 @@ export async function bootstrap(argv: string[]): Promise<void> {
     throw new Error("Set both LENS_OTLP_ENDPOINT and LITELLM_TRACING_KEY to enable tracing.");
   const telemetry =
     endpoint && tracingKey
-      ? new LensOtlpTelemetry(endpoint, tracingKey, `cloud-colony-${config.metadata.id}`)
+      ? new LensOtlpTelemetry(
+          endpoint,
+          tracingKey,
+          `cloud-colony-${config.metadata.id}`,
+          config.runtime.telemetry.exportTimeoutMs,
+        )
       : undefined;
 
   // The base prompt names only what the composition enabled, so it is built after compose. The
@@ -107,13 +114,26 @@ export async function bootstrap(argv: string[]): Promise<void> {
   });
   await prompts.load();
 
+  // Resolved after the prompt load so a broken prompt keeps its existing failure priority. Only an
+  // `auto` limit reaches GET /model/info; a warning means thinking fell back to off.
+  const modelSettings = await resolveModelSettings(config.model, config.runtime, process.env);
+  if (modelSettings.warning) console.warn(modelSettings.warning);
+
   const { model, models } = createLiteLlmModel(
     baseUrl,
     apiKey,
     config.model.id,
     config.model.name ?? config.model.id,
+    modelSettings,
   );
-  const generate = createTextGenerator(models, model, prompts, selectedTools);
+  const generate = createTextGenerator(
+    models,
+    model,
+    prompts,
+    selectedTools,
+    modelSettings,
+    config.runtime,
+  );
 
   // Discovery runs before the listener opens: the card must already name the peers that answered.
   const served = await withPeerSkills(composition, peers);
@@ -135,8 +155,12 @@ export async function bootstrap(argv: string[]): Promise<void> {
           );
         }
         return await generate({ text, context: BACKGROUND_CONTEXT });
-      } catch {
-        throw new Error("The model did not answer.");
+      } catch (error) {
+        // A limit failure already names the limit to raise; only an unexpected error is replaced.
+        if (error instanceof ModelRequestError) throw error;
+        throw new Error(
+          "The model did not answer. Check the LiteLLM base URL, API key, and model access.",
+        );
       }
     },
   });
@@ -147,6 +171,7 @@ export async function bootstrap(argv: string[]): Promise<void> {
     {
       port: config.server.port,
       ...(config.server.baseUrl ? { baseUrl: config.server.baseUrl } : {}),
+      shutdownTimeoutMs: config.runtime.shutdown.drainTimeoutMs,
     },
   );
 

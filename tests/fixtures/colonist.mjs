@@ -26,6 +26,13 @@ let expectedOperator = process.env.SMOKE_PROMPT_EXPECT;
 const langfusePublicKey = "pk-smoke";
 const langfuseSecretKey = "sk-smoke";
 let requests = 0;
+// The proxy reports limits for one known model. A config naming another id exercises the unknown
+// alias path: reasoning falls back to off and boot logs one warning.
+const knownModel = "qwen4-35b-a3b";
+const reportedLimits =
+  mode === "auto"
+    ? { max_input_tokens: 65_536, max_output_tokens: 2_048, supports_reasoning: true }
+    : { max_input_tokens: 131_072, max_output_tokens: 16_384, supports_reasoning: true };
 const traceSpans = [];
 const { promise: exported, resolve: finishExport } = Promise.withResolvers();
 const server = createServer(async (request, response) => {
@@ -72,6 +79,15 @@ const server = createServer(async (request, response) => {
     );
     return;
   }
+  if (request.url === "/model/info") {
+    assert.equal(request.method, "GET");
+    assert.equal(request.headers.authorization, `Bearer ${apiKey}`);
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(
+      JSON.stringify({ data: [{ model_name: knownModel, model_info: reportedLimits }] }),
+    );
+    return;
+  }
   requests += 1;
   assert.equal(request.method, "POST");
   assert.equal(request.url, "/v1/chat/completions");
@@ -81,8 +97,18 @@ const server = createServer(async (request, response) => {
   const payload = JSON.parse(body);
   assert.equal(payload.model, modelId);
   assert.equal(payload.stream, true);
-  assert.equal(payload.max_tokens, 128);
-  const system = payload.messages.find((message) => message.role === "system");
+  const expectedMaxTokens = mode === "auto" ? 2_048 : mode === "limits" ? 4_096 : 16_384;
+  assert.equal(payload.max_tokens, expectedMaxTokens);
+  if (mode === "limits") {
+    // The thinking budget reaches the provider as the configured top-level field.
+    assert.equal(payload.enable_thinking, true);
+    assert.equal(payload.thinking_budget, 2048);
+  }
+  // pi-ai sends the instructions as a developer message when reasoning is on and the endpoint
+  // looks OpenAI-compatible; either role carries the same prompt.
+  const system = payload.messages.find(
+    (message) => message.role === "system" || message.role === "developer",
+  );
   assert.ok(system, "Every request carries a system prompt");
   assert.match(system.content, /^# Colonist\n\nYou are the colonist `colonist`\./u);
   assert.match(system.content, /Returns a model-generated greeting\./u);
@@ -105,6 +131,40 @@ const server = createServer(async (request, response) => {
   if (mode === "reject" && requests === 1) {
     response.writeHead(401, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ error: { message: `Invalid key: ${apiKey}` } }));
+    return;
+  }
+  if (mode === "retry" && requests === 1) {
+    // A transient provider failure: runtime.stream.maxRetries is what turns it into a reply.
+    response.writeHead(500, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ error: { message: "upstream unavailable" } }));
+    return;
+  }
+  if (mode === "timeout") {
+    // Never answer: the client aborts at runtime.stream.timeoutMs.
+    return;
+  }
+  if (mode === "truncate") {
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.write(
+      `data: ${JSON.stringify({
+        id: "smoke-test",
+        object: "chat.completion.chunk",
+        created: 0,
+        model: payload.model,
+        choices: [
+          { index: 0, delta: { role: "assistant", content: "Hello" }, finish_reason: null },
+        ],
+      })}\n\n`,
+    );
+    response.end(
+      `data: ${JSON.stringify({
+        id: "smoke-test",
+        object: "chat.completion.chunk",
+        created: 0,
+        model: payload.model,
+        choices: [{ index: 0, delta: {}, finish_reason: "length" }],
+      })}\n\ndata: [DONE]\n\n`,
+    );
     return;
   }
   response.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -149,7 +209,15 @@ const env = {
   }),
 };
 const advertisedUrl = "http://colonist.example.test:8080/";
-function configText({ port, advertise, promptFile, promptUrl, litellmPrompt }) {
+function configText({
+  port,
+  advertise,
+  promptFile,
+  promptUrl,
+  litellmPrompt,
+  modelExtra = "",
+  runtimeExtra = "",
+}) {
   const prompt = promptFile
     ? `prompt:\n  file: ${promptFile}\n  maxBytes: 32768\n`
     : promptUrl
@@ -178,9 +246,30 @@ model:
   provider: litellm
   id: ${modelId}
   name: Qwen 4 35B A3B
-server:
+${modelExtra}server:
   port: ${port}
-${advertise ? `  baseUrl: ${advertisedUrl}\n` : ""}${prompt}`;
+${advertise ? `  baseUrl: ${advertisedUrl}\n` : ""}${prompt}${runtimeExtra}`;
+}
+
+/** The model and runtime lines each limit mode adds to the fixture's config. */
+function modeConfig(name) {
+  if (name === "limits")
+    return {
+      modelExtra: `  maxTokens: 4096
+  thinkingLevel: medium
+  thinkingBudgets:
+    medium: 2048
+  compat:
+    thinkingFormat: qwen
+    thinkingTokenBudgetField: thinking_budget
+`,
+    };
+  if (name === "auto")
+    return { modelExtra: "  contextWindow: auto\n  maxTokens: auto\n  reasoning: auto\n" };
+  if (name === "retry") return { runtimeExtra: "runtime:\n  stream:\n    maxRetries: 1\n" };
+  if (name === "timeout")
+    return { runtimeExtra: "runtime:\n  stream:\n    timeoutMs: 100\n    maxRetries: 0\n" };
+  return {};
 }
 
 // The container check bind-mounts the config and sets COLONIST_CONFIG, so the fixture must use
@@ -239,6 +328,11 @@ try {
     );
     env.COLONIST_CONFIG = configPath;
     expectedOperator = operatorOverlay;
+  } else if (modeConfig(mode).modelExtra || modeConfig(mode).runtimeExtra) {
+    directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
+    const configPath = join(directory, "colonist.yaml");
+    await writeFile(configPath, configText({ port: 0, advertise: false, ...modeConfig(mode) }));
+    env.COLONIST_CONFIG = configPath;
   } else if (mode === "inline") {
     // Deliver the config the way a sandbox does: one base64 environment value, no file.
     env.COLONIST_CONFIG_B64 = Buffer.from(
@@ -347,12 +441,26 @@ try {
       const replies = await Promise.all(
         ["first-greeting", "second-greeting"].map((id) => send(id, [{ text: "Hello" }])),
       );
-      for (const reply of replies) {
-        assert.equal(reply.result.message.role, "ROLE_AGENT");
-        assert.deepEqual(reply.result.message.parts, [{ text: "Hello world!" }]);
+      if (mode === "timeout") {
+        for (const reply of replies) {
+          // The failure names the limit to raise, never the provider's own message.
+          assert.match(reply.error.message, /runtime\.stream\.timeoutMs/u);
+        }
+      } else {
+        for (const reply of replies) {
+          assert.equal(reply.result.message.role, "ROLE_AGENT");
+          if (mode === "truncate") {
+            assert.match(
+              reply.result.message.parts[0].text,
+              /^Hello\n\n\[Response truncated: the model reached model\.maxTokens=16384 before finishing\./u,
+            );
+          } else {
+            assert.deepEqual(reply.result.message.parts, [{ text: "Hello world!" }]);
+          }
+        }
+        assert.notEqual(replies[0].result.message.messageId, replies[1].result.message.messageId);
       }
-      assert.notEqual(replies[0].result.message.messageId, replies[1].result.message.messageId);
-      assert.equal(requests, mode === "reject" ? 3 : 2);
+      assert.equal(requests, mode === "reject" || mode === "retry" ? 3 : 2);
     }
     if (traced) {
       await Promise.race([
@@ -432,6 +540,9 @@ try {
         : undefined,
     );
     assert.ok(!stderr.includes(apiKey), "Errors must not print credentials");
+    // Surface the child's warnings to the caller: the smoke test asserts on them, and a stray
+    // warning in a quiet mode is a failure.
+    process.stderr.write(stderr);
   } finally {
     clearTimeout(deadline);
     child.kill("SIGKILL");

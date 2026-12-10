@@ -4,8 +4,6 @@ import { z } from "zod";
 // A2A 1.0 on the wire: a text part is `{ text }` and a role is the string name. The SDK's internal
 // `Part`/`Role` shapes are codec inputs, not what travels, so this module speaks the wire format.
 const A2A_VERSION = "1.0";
-// A peer runs its own model call, so the budget matches the local one rather than discovery's.
-const REQUEST_TIMEOUT_MS = 30_000;
 
 /**
  * A peer name is also the gateway path segment, so no other character may reach a URL. The config
@@ -142,6 +140,7 @@ export async function peerRequest(
 export function createPeerClient(input: {
   readonly gateway: URL;
   readonly apiKey: string;
+  readonly timeoutMs: number;
 }): PeerClient {
   return {
     async send(peer: string, prompt: string): Promise<string> {
@@ -170,7 +169,7 @@ export function createPeerClient(input: {
               },
             },
           }),
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          signal: AbortSignal.timeout(input.timeoutMs),
         },
         "POST",
       );

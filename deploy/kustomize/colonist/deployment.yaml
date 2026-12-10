@@ -34,14 +34,15 @@ spec:
         runAsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
-      terminationGracePeriodSeconds: 40
+      terminationGracePeriodSeconds: 620
       containers:
         - name: colonist
           # Pinned by digest; the consumer bumps this on every published image.
           image: ghcr.io/noxels/cloud-colony-colonist@sha256:0c046383813741ccef17f8794a91b42c7f73d439ea7c60a113e78f83ceed9fd3
           imagePullPolicy: IfNotPresent
-          # One model request streams through pi-durable with a 30-second model timeout, so
-          # 250m request / 1 CPU limit leaves headroom for bursts without monopolizing a node.
+          # One model request streams through pi-durable with a 600-second model timeout, and the
+          # shutdown drain above it is 610 seconds, so terminationGracePeriodSeconds must stay
+          # above that drain. 250m request / 1 CPU limit leaves headroom for bursts.
           resources:
             requests:
               cpu: 250m

@@ -5,13 +5,6 @@ import { httpOriginOf, isHttpOrigin, originHint } from "../../utils/origin.js";
 import type { Capability } from "../contract.js";
 import { createPeerClient, PEER_NAME, type PeerClient, peerRequest, peerUrl } from "./client.js";
 
-/**
- * Overall discovery budget. Fetches run concurrently against one shared deadline, so a peer that
- * hangs costs this budget once instead of once per peer: the listener has to open inside the
- * deployment's liveness window (initialDelay 5s, three 10s periods).
- */
-const DISCOVERY_TIMEOUT_MS = 5_000;
-
 const CARD_PATH = "/.well-known/agent-card.json";
 
 /** The A2A extension a caller names to delegate. Announced on the card, enforced by `metadata`. */
@@ -51,6 +44,24 @@ export const peersBlock = z
           "must not name the same peer twice, because each peer contributes one delegate skill.",
       }),
     gatewayBaseUrl: z.string().refine(isHttpOrigin, { error: originHint }).optional(),
+    discoveryTimeoutMs: z
+      .number()
+      .int()
+      .min(1, { error: "must be at least 1 ms." })
+      .default(5_000)
+      .meta({
+        description:
+          "Shared budget for fetching every allowed peer's card at boot. Defaults to 5 seconds so the listener opens inside the liveness window.",
+      }),
+    requestTimeoutMs: z
+      .number()
+      .int()
+      .min(1, { error: "must be at least 1 ms." })
+      .default(600_000)
+      .meta({
+        description:
+          "Budget for one delegated message. A peer runs its own model request, so the default matches the local stream timeout.",
+      }),
   })
   .strict();
 
@@ -145,7 +156,11 @@ export function createPeersCapability(input: PeersFactoryContext): PeersCapabili
   }
   const gateway = resolveGateway({ gatewayBaseUrl: config.gatewayBaseUrl, baseUrl });
   const allowed = new Set(config.allow);
-  const client = createPeerClient({ gateway, apiKey });
+  const client = createPeerClient({
+    gateway,
+    apiKey,
+    timeoutMs: config.requestTimeoutMs,
+  });
 
   return {
     id: "peers",
@@ -157,7 +172,7 @@ export function createPeersCapability(input: PeersFactoryContext): PeersCapabili
     ...(config.gatewayBaseUrl ? { egress: [egressOf(gateway)] } : {}),
     isAllowed: (peer: string) => allowed.has(peer),
     client,
-    discover: () => discoverPeers(gateway, apiKey, config.allow),
+    discover: () => discoverPeers(gateway, apiKey, config.allow, config.discoveryTimeoutMs),
   };
 }
 
@@ -203,16 +218,19 @@ type Discovery =
   | { readonly reason: string };
 
 /**
- * Fetch each allowed peer's card through the gateway, concurrently and against one deadline. A
- * peer that fails is reported and left out; one unreachable peer must not stop the colonist from
- * serving, and the order of the allow list is preserved so the card is byte-stable.
+ * Fetch each allowed peer's card through the gateway, concurrently and against one deadline.
+ * Fetches share the budget, so a peer that hangs costs it once instead of once per peer: the
+ * listener has to open inside the deployment's liveness window (initialDelay 5s, three 10s
+ * periods). A peer that fails is reported and left out; one unreachable peer must not stop the
+ * colonist from serving, and the order of the allow list is preserved so the card is byte-stable.
  */
 async function discoverPeers(
   gateway: URL,
   apiKey: string,
   allow: readonly string[],
+  timeoutMs: number,
 ): Promise<PeerInfo[]> {
-  const signal = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(timeoutMs);
   const outcomes = await Promise.all(
     allow.map((name) => fetchPeerCard(gateway, apiKey, name, signal)),
   );

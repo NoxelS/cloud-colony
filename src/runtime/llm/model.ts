@@ -5,13 +5,7 @@ import {
   type MutableModels,
 } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
-
-// The token budget, context window, and request timeout stay hardcoded in the runtime for this
-// milestone; the config names the model and owns the provider, and the card takes its text from
-// the config.
-const MAX_TOKENS = 128;
-const CONTEXT_WINDOW = 32_768;
-const REQUEST_TIMEOUT_MS = 30_000;
+import type { ResolvedModelSettings } from "./model-settings.js";
 
 export interface LiteLlmModel {
   readonly model: Model<"openai-completions">;
@@ -23,6 +17,7 @@ export function createLiteLlmModel(
   apiKey: string,
   id: string,
   name: string,
+  settings: ResolvedModelSettings,
 ): LiteLlmModel {
   const model = {
     id,
@@ -30,12 +25,19 @@ export function createLiteLlmModel(
     api: "openai-completions",
     provider: "litellm",
     baseUrl,
-    reasoning: false,
+    reasoning: settings.reasoning,
     input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: CONTEXT_WINDOW,
-    maxTokens: MAX_TOKENS,
-    compat: { maxTokensField: "max_tokens" },
+    contextWindow: settings.contextWindow,
+    maxTokens: settings.maxTokens,
+    compat: settings.compat,
+    ...(settings.thinkingLevelMap === undefined
+      ? {}
+      : { thinkingLevelMap: settings.thinkingLevelMap }),
+    ...(settings.samplingParams === undefined ? {} : { samplingParams: settings.samplingParams }),
+    ...(settings.samplingParamsByThinkingLevel === undefined
+      ? {}
+      : { samplingParamsByThinkingLevel: settings.samplingParamsByThinkingLevel }),
   } satisfies Model<"openai-completions">;
 
   const models = createModels();
@@ -56,5 +58,3 @@ export function createLiteLlmModel(
   );
   return { model, models };
 }
-
-export { MAX_TOKENS, REQUEST_TIMEOUT_MS };

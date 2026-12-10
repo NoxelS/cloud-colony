@@ -61,9 +61,13 @@ The order is deliberate: nothing listens until the process knows what it can do.
    the process. With `refreshSeconds > 0`, later reloads keep the last known good overlay.
 5. **Prepare the model.** Read `LITELLM_BASE_URL` and `LITELLM_API_KEY`, validate the URL, and build
    the LiteLLM provider with `model.id` as the `model_name` and `model.name` as the display label.
-   If tracing is configured, both `LENS_OTLP_ENDPOINT` and `LITELLM_TRACING_KEY` must be set.
+   An `auto` context window, output cap, or reasoning flag is then read from LiteLLM
+   `GET /model/info`; a missing cap stops boot, a missing reasoning flag turns thinking off with one
+   warning. If tracing is configured, both `LENS_OTLP_ENDPOINT` and `LITELLM_TRACING_KEY` must be
+   set.
 6. **Discover peers.** Only when `capabilities.peers` is enabled: fetch every allowlisted peer's
-   card through the LiteLLM gateway, concurrently, against one five-second deadline. A peer that
+   card through the LiteLLM gateway, concurrently, against one shared
+   `capabilities.peers.discoveryTimeoutMs` deadline (five seconds by default). A peer that
    does not answer is logged and omitted. This happens before the listener opens so the served card
    already names the reachable peers.
 7. **Serve.** Build the card (a card defect throws before the socket binds), bind `0.0.0.0` on

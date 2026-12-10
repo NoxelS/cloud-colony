@@ -6,6 +6,7 @@ import { startA2aServer } from "../../src/runtime/a2a/server.js";
 import { createMessageReply, withPeerSkills } from "../../src/runtime/bootstrap.js";
 import { type Composition, compose } from "../../src/runtime/capabilities/compose.js";
 import type { PeersCapability } from "../../src/runtime/capabilities/peers/directory.js";
+import { delegateText } from "../../src/runtime/capabilities/peers/directory.js";
 import { parseConfig } from "../../src/runtime/config/load.js";
 
 // A colonist that may delegate to `hello-world` through the LiteLLM gateway.
@@ -33,6 +34,7 @@ interface GatewayCall {
   readonly path: string;
   readonly headers: Headers;
   readonly body: unknown;
+  readonly signal: AbortSignal | null | undefined;
 }
 
 let calls: GatewayCall[];
@@ -53,6 +55,7 @@ function stubGateway(handler: (call: GatewayCall) => Response | Promise<Response
         path: url.pathname,
         headers: new Headers(init?.headers),
         body,
+        signal: init?.signal,
       };
       calls.push(call);
       return await handler(call);
@@ -107,14 +110,14 @@ function stubPeer(options: {
   );
 }
 
-function configSource(allow: readonly string[], gatewayBaseUrl?: string): string {
+function configSource(allow: readonly string[], gatewayBaseUrl?: string, extra = ""): string {
   return `${base}capabilities:\n  peers:\n    allow: [${allow.join(", ")}]\n${
     gatewayBaseUrl ? `    gatewayBaseUrl: ${gatewayBaseUrl}\n` : ""
-  }`;
+  }${extra}`;
 }
 
-function composePeers(allow: readonly string[], gatewayBaseUrl?: string) {
-  const config = parseConfig("colonist.yaml", configSource(allow, gatewayBaseUrl));
+function composePeers(allow: readonly string[], gatewayBaseUrl?: string, extra = "") {
+  const config = parseConfig("colonist.yaml", configSource(allow, gatewayBaseUrl, extra));
   const composition = compose(config.capabilities, { env, config });
   const capability = composition.enabled.find(({ id }) => id === "peers")?.capability;
   return { config, composition, capability };
@@ -141,7 +144,7 @@ async function serve(allow: readonly string[], gatewayBaseUrl?: string) {
         card,
         createMessageReply({ peers, generate: async () => "Hello world!" }),
       ),
-    { port: 0 },
+    { port: 0, shutdownTimeoutMs: 35_000 },
   );
   return { server, origin: `http://127.0.0.1:${server.port}`, peers };
 }
@@ -314,6 +317,27 @@ it("keeps a peer name inside its own path", async () => {
   expect(calls).toEqual([]);
 });
 
+it("fails a delegated message at the configured request timeout", async () => {
+  stubGateway(({ path, signal }) =>
+    path.endsWith("/.well-known/agent-card.json")
+      ? peerCard("hanging")
+      : // The peer never answers: only its own abort budget ends the wait.
+        new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener("abort", () =>
+            reject(Object.assign(new Error("aborted"), { name: "TimeoutError" })),
+          );
+        }),
+  );
+  const { composition } = composePeers(["hanging"], undefined, "    requestTimeoutMs: 100\n");
+  const peers = peersOf(composition);
+  const startedAt = Date.now();
+  await expect(delegateText(peers, "hanging", "Hello")).rejects.toThrow(
+    /did not answer: timed out/u,
+  );
+  // The old hardcoded budget was 30 seconds; the config value is what ends the wait.
+  expect(Date.now() - startedAt).toBeLessThan(5_000);
+});
+
 it("follows one same-origin redirect inside the peer path", async () => {
   stubGateway(({ path }) => {
     if (path.endsWith("/.well-known/agent-card.json")) return peerCard("hello-world");
@@ -437,7 +461,7 @@ it("touches no gateway and serves no extension without the capability", async ()
         card,
         createMessageReply({ peers: undefined, generate: async () => "Hello world!" }),
       ),
-    { port: 0 },
+    { port: 0, shutdownTimeoutMs: 35_000 },
   );
   try {
     const card = (await (
