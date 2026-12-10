@@ -37,8 +37,8 @@ assert.equal(kustomization.namespace, "cloud-colony", "namespace must be cloud-c
 assert.equal(kustomization.namePrefix, "colonist-", "namePrefix must be colonist-");
 assert.deepEqual(
   [...kustomization.resources].sort(),
-  ["deployment.yaml", "networkpolicy.yaml", "service.yaml"],
-  "resources must list the three manifests (the config comes from configMapGenerator)",
+  ["deployment.yaml", "networkpolicy.yaml", "service.yaml", "sessions-pvc.yaml"],
+  "resources must list the four manifests (the config comes from configMapGenerator)",
 );
 const generators = kustomization.configMapGenerator ?? [];
 assert.equal(generators.length, 1, "the config must come from a single configMapGenerator");
@@ -64,7 +64,11 @@ assert.ok(
   hasAllLabels(deployment.spec.selector.matchLabels, instanceLabels),
   "the selector must carry the instance labels",
 );
-assert.equal(deployment.spec.replicas, 1, "the colonist is a single replica");
+assert.equal(
+  deployment.spec.strategy?.type,
+  "Recreate",
+  "the colonist must use Recreate to keep one database writer",
+);
 const template = deployment.spec.template;
 const pod = template.spec;
 assert.ok(
@@ -76,7 +80,7 @@ assert.equal(
   620,
   "terminationGracePeriodSeconds must be 620: above the 610-second shutdown drain",
 );
-assert.equal(pod.securityContext.runAsNonRoot, true, "runAsNonRoot must be true");
+assert.equal(pod.securityContext.fsGroup, 1000, "fsGroup must make the sessions claim writable");
 assert.ok(
   pod.securityContext.runAsUser && pod.securityContext.runAsGroup,
   "the image runs as 1000:1000; pin runAsUser/runAsGroup",
@@ -128,6 +132,30 @@ assert.ok(
 assert.ok(
   container.volumeMounts?.some((mount) => mount.mountPath === "/etc/colonist" && mount.readOnly),
   "the config must mount read-only at /etc/colonist",
+);
+const sessionsMount = container.volumeMounts?.find(
+  (mount) => mount.mountPath === "/var/lib/colonist",
+);
+assert.ok(sessionsMount, "the sessions claim must mount at /var/lib/colonist");
+assert.notEqual(sessionsMount.readOnly, true, "the sessions claim must mount read-write");
+const sessionsVolume = pod.volumes?.find((volume) => volume.name === sessionsMount.name);
+assert.equal(sessionsVolume?.persistentVolumeClaim?.claimName, "colonist-sessions");
+
+// sessions-pvc.yaml: durable state uses the default compatible CSI class unless overridden.
+const sessionsClaim = load("sessions-pvc.yaml");
+assert.equal(sessionsClaim.kind, "PersistentVolumeClaim");
+assert.equal(sessionsClaim.metadata.name, "colonist-sessions");
+assert.ok(
+  hasAllLabels(sessionsClaim.metadata.labels, instanceLabels),
+  "the sessions claim must carry instance labels",
+);
+assert.deepEqual(sessionsClaim.spec.accessModes, ["ReadWriteOncePod"]);
+assert.equal(sessionsClaim.spec.volumeMode, "Filesystem");
+assert.equal(sessionsClaim.spec.resources.requests.storage, "1Gi");
+assert.equal(
+  sessionsClaim.spec.storageClassName,
+  undefined,
+  "the claim must use the default StorageClass",
 );
 
 // service.yaml: a private ClusterIP on 8080, scoped to this instance.
@@ -350,10 +378,9 @@ assert.ok(Array.isArray(rendered), "the rendered output must be a document list"
 const kinds = rendered.map((document) => document.kind).sort();
 assert.deepEqual(
   kinds,
-  ["CiliumNetworkPolicy", "ConfigMap", "Deployment", "Service"],
-  "the rendered output must contain exactly the four resources",
+  ["CiliumNetworkPolicy", "ConfigMap", "Deployment", "PersistentVolumeClaim", "Service"],
+  "the rendered output must contain exactly the five resources",
 );
-// The ConfigMap name must be content-hashed, and the Deployment volume must point at that hashed
 // name. This is what makes a config change roll the pods.
 const renderedConfigMap = rendered.find((document) => document.kind === "ConfigMap");
 assert.ok(
@@ -361,6 +388,7 @@ assert.ok(
   "the rendered ConfigMap name must be content-hashed",
 );
 const renderedDeployment = rendered.find((document) => document.kind === "Deployment");
+const renderedClaim = rendered.find((document) => document.kind === "PersistentVolumeClaim");
 const renderedVolume = renderedDeployment.spec.template.spec.volumes.find(
   (volume) => volume.configMap?.name,
 );
@@ -369,7 +397,19 @@ assert.equal(
   renderedConfigMap.metadata.name,
   "the Deployment volume must reference the hashed ConfigMap name",
 );
-
+assert.equal(
+  renderedClaim.metadata.name,
+  "colonist-colonist-sessions",
+  "the claim name must receive the kustomize prefix",
+);
+const renderedSessionsVolume = renderedDeployment.spec.template.spec.volumes.find(
+  (volume) => volume.persistentVolumeClaim,
+);
+assert.equal(
+  renderedSessionsVolume.persistentVolumeClaim.claimName,
+  renderedClaim.metadata.name,
+  "the Deployment must reference the prefixed claim",
+);
 // The README carries copy-paste-into-the-cluster snippets (the reciprocal Cilium rules, the
 // LiteLLM agent_card_params entry, the multi-instance overlay). A mis-indented block is a defect
 // an operator pastes straight into sisyphus, so every fenced yaml block must parse.

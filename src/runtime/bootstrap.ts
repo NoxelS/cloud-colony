@@ -15,11 +15,17 @@ import {
 import { isToolsCapability } from "./capabilities/tools/index.js";
 import { configSourceLabel, loadConfigSource, resolveConfigSource } from "./config/load.js";
 import { readLiteLlmConfig } from "./litellm-config.js";
-import { createTextGenerator, ModelRequestError } from "./llm/client.js";
+import {
+  createSessionGenerator,
+  createTextGenerator,
+  ModelRequestError,
+  type SessionGenerator,
+} from "./llm/client.js";
 import { createLiteLlmModel } from "./llm/model.js";
 import { resolveModelSettings } from "./llm/model-settings.js";
 import { buildColonyPrompt } from "./llm/prompt.js";
 import { createPromptSource, PromptStore } from "./llm/prompt-source.js";
+import { createSessionService } from "./sessions/service.js";
 import { LensOtlpTelemetry } from "./telemetry/lens-otlp.js";
 
 export interface MessageReplyDeps {
@@ -135,8 +141,39 @@ export async function bootstrap(argv: string[]): Promise<void> {
     config.runtime,
   );
 
-  // Discovery runs before the listener opens: the card must already name the peers that answered.
+  // Discovery runs before database ownership is established or the listener opens.
   const served = await withPeerSkills(composition, peers);
+  // Durable sessions open before the listener: a bad database path must not serve a card, and
+  // recovery has to be scheduled before the first request arrives. Omitted config stays stateless.
+  // Node's experimental SQLite warning breaks the stateless CLI contract unless this module is lazy-loaded.
+  const opened = config.sessions
+    ? await (await import("./sessions/sqlite.js")).openSqliteSessions(config.sessions.storage.path)
+    : undefined;
+  let sessionGenerator: SessionGenerator | undefined;
+  try {
+    sessionGenerator = opened
+      ? await createSessionGenerator(
+          models,
+          model,
+          prompts,
+          selectedTools,
+          modelSettings,
+          config.runtime,
+          opened.storage,
+          opened.repository,
+          BACKGROUND_CONTEXT,
+        )
+      : undefined;
+  } catch (error) {
+    await opened?.storage.close(BACKGROUND_CONTEXT).catch(() => {});
+    throw error;
+  }
+  const sessions =
+    opened && sessionGenerator
+      ? createSessionService(opened.repository, sessionGenerator.generate)
+      : undefined;
+  // Harness.close owns the shared Pi storage and SQLite connection.
+  const closeSessions = sessionGenerator ? () => sessionGenerator.close() : undefined;
 
   const reply = createMessageReply({
     peers,
@@ -165,13 +202,24 @@ export async function bootstrap(argv: string[]): Promise<void> {
     },
   });
 
+  try {
+    // Recovery runs before serving, so a restarted colonist drains accepted turns on arrival.
+    await sessions?.start();
+  } catch (error) {
+    await closeSessions?.().catch(() => {});
+    throw error;
+  }
   await startA2aServer(
     () => buildAgentCard({ config, composition: served }),
-    (card) => createTextMessageHandler(card, reply),
+    (card) =>
+      sessions
+        ? createTextMessageHandler(card, reply, sessions)
+        : createTextMessageHandler(card, reply),
     {
       port: config.server.port,
       ...(config.server.baseUrl ? { baseUrl: config.server.baseUrl } : {}),
       shutdownTimeoutMs: config.runtime.shutdown.drainTimeoutMs,
+      ...(closeSessions ? { cleanup: closeSessions } : {}),
     },
   );
 

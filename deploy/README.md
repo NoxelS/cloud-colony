@@ -107,6 +107,48 @@ stringData:
   LITELLM_TRACING_KEY: <tracing key>
 ```
 
+## Colonist sessions
+
+Sessions are stateless unless enabled in the mounted `colonist.yaml`. The base includes a
+`colonist-sessions` 1Gi claim and mounts it read-write at `/var/lib/colonist`; enable the feature
+by setting:
+
+```yaml
+sessions:
+  storage:
+    kind: sqlite
+    path: /var/lib/colonist/sessions.sqlite
+```
+
+The database path must be absolute, and its parent directory must exist and be writable. The
+Deployment keeps the root filesystem read-only, sets `fsGroup: 1000`, and uses one replica with
+`Recreate` so an old pod exits before its replacement opens the database.
+
+The claim omits `storageClassName` and uses the cluster default. That default must be a CSI
+StorageClass supporting `ReadWriteOncePod` (RWOP); if it is not, set a compatible CSI class on the
+claim in an overlay **before the first deployment**. RWOP restricts the claim to one pod, while
+`Recreate` prevents rollout overlap. Use a distinct claim per colonist. A multi-instance overlay
+with its own `namePrefix` creates a separately named claim; never point two colonists at one
+database file.
+
+The claim name is stable across image and ConfigMap changes, so keep it when redeploying. This
+repository's Flux example uses `prune: true`: removing the PVC from the rendered resources (or
+deleting the claim directly) can delete the claim, and the storage provisioner's reclaim policy
+determines whether its data is retained or deleted. A `Delete` reclaim policy may permanently
+delete the sessions; back up or deliberately retain the claim before removing it.
+
+The local client can reattach to a task after a restart and reply to a completed task:
+
+```sh
+pnpm a2a:client <agent-base-url> --resume <task-id>
+```
+
+In the interactive client, `/reply <text>` starts a new turn referencing the resumed/completed
+task; `/quit` exits. Plain text continues the current conversation without an explicit reply
+reference. For manual runs, use one process per absolute database file. SQLite write
+serialization is not scheduler ownership; its WAL/SHM sidecars also need the same writable
+directory.
+
 ## LiteLLM side of the contract
 
 The colonist serves its own A2A card at `/.well-known/agent-card.json`, derived from the mounted

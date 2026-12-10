@@ -46,6 +46,20 @@ it("parses a valid config", () => {
   expect(config.metadata.id).toBe("my-colonist");
   expect(config.server.port).toBe(8080);
 });
+it("accepts an absolute SQLite session database path", () => {
+  const source = `${valid}sessions:\n  storage:\n    kind: sqlite\n    path: ${join(directory, "sessions.sqlite")}\n`;
+  expect(parseConfig(write("colonist.yaml", source), source).sessions?.storage.kind).toBe("sqlite");
+});
+
+it.each(["relative.sqlite", "", `bad${String.fromCharCode(0)}path.sqlite`])(
+  "rejects an invalid SQLite session path: %s",
+  (path) => {
+    const source = `${valid}sessions:\n  storage:\n    kind: sqlite\n    path: ${JSON.stringify(path)}\n`;
+    expect(() => parseConfig(write("colonist.yaml", source), source)).toThrow(
+      /sessions\.storage\.path/u,
+    );
+  },
+);
 
 it("rejects an unknown top-level key", () => {
   const source = `${valid}unexpected: true\n`;

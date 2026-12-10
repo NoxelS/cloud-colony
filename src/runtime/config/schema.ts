@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { capabilitiesSchema, describeCapabilitiesError } from "../capabilities/schema.js";
 import { limitIssues, modelLimitsSchema, runtimeLimitsSchema } from "../llm/limits.js";
@@ -269,6 +270,22 @@ export const colonistSchema = z
       description:
         "Optional operator overlay appended after the image-owned base prompt. Absence means base-only behavior.",
     }),
+    sessions: z
+      .object({
+        storage: z
+          .object({
+            kind: z.literal("sqlite"),
+            path: z
+              .string()
+              .min(1)
+              .refine((value) => !value.includes("\0"), { error: "must not contain NUL." })
+              .refine(isAbsolute, { error: "must be an absolute filesystem path." }),
+          })
+          .strict(),
+      })
+      .strict()
+      .optional()
+      .meta({ description: "Optional durable A2A task storage. Omit for stateless behavior." }),
     capabilities: capabilitiesSchema.optional().meta({
       description:
         "Capabilities this colonist enables. Absence or an empty object means text generation only.",

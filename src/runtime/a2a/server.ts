@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, type Server } from "node:http";
 import type { AgentCard } from "@a2a-js/sdk";
 import type { A2ARequestHandler } from "@a2a-js/sdk/server";
 import { agentCardHandler, jsonRpcHandler, UserBuilder } from "@a2a-js/sdk/server/express";
@@ -13,6 +13,8 @@ export interface A2aServerOptions {
   readonly baseUrl?: string;
   /** How long a shutdown waits for in-flight requests before closing their connections. */
   readonly shutdownTimeoutMs: number;
+  /** Release resources the listener owns (the session database); runs once on close or failed start. */
+  readonly cleanup?: () => Promise<void> | void;
 }
 
 export interface A2aServerHandle {
@@ -27,72 +29,102 @@ export async function startA2aServer(
   createRequestHandler: (card: AgentCard) => A2ARequestHandler,
   options: A2aServerOptions,
 ): Promise<A2aServerHandle> {
-  let baseUrl: URL | undefined;
-  if (options.baseUrl) {
-    baseUrl = URL.parse(options.baseUrl) ?? undefined;
-    if (
-      !baseUrl ||
-      !["http:", "https:"].includes(baseUrl.protocol) ||
-      baseUrl.username ||
-      baseUrl.password ||
-      baseUrl.pathname !== "/" ||
-      baseUrl.search ||
-      baseUrl.hash
-    ) {
-      throw new Error("server.baseUrl must be an HTTP or HTTPS origin.");
+  // Cleanup owns the session database on every exit path: explicit close, signal drain and a
+  // startup failure. It runs once and never masks the failure that triggered it.
+  let cleaned: Promise<void> | undefined;
+  const cleanup = (): Promise<void> =>
+    (cleaned ??= Promise.resolve()
+      .then(() => options.cleanup?.())
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        console.error(
+          `A2A cleanup failed: ${error instanceof Error ? error.message : "unexpected error"}`,
+        );
+      }));
+
+  let server: Server | undefined;
+  try {
+    let baseUrl: URL | undefined;
+    if (options.baseUrl) {
+      baseUrl = URL.parse(options.baseUrl) ?? undefined;
+      if (
+        !baseUrl ||
+        !["http:", "https:"].includes(baseUrl.protocol) ||
+        baseUrl.username ||
+        baseUrl.password ||
+        baseUrl.pathname !== "/" ||
+        baseUrl.search ||
+        baseUrl.hash
+      ) {
+        throw new Error("server.baseUrl must be an HTTP or HTTPS origin.");
+      }
     }
-  }
 
-  // Build the card before listening: a throwing factory must reject startup without leaving a
-  // bound socket behind. The composition already happened, so nothing here can fail after the
-  // listener is up.
-  const metadata = createCard();
+    // Build the card before listening: a throwing factory must reject startup without leaving a
+    // bound socket behind. The composition already happened, so nothing here can fail after the
+    // listener is up.
+    const metadata = createCard();
 
-  const app = express();
-  app.disable("x-powered-by");
-  const server = createServer(app);
-  server.listen(options.port, "0.0.0.0");
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Expected a TCP listener.");
+    const app = express();
+    app.disable("x-powered-by");
+    const listener = createServer(app);
+    server = listener;
+    listener.listen(options.port, "0.0.0.0");
+    await once(listener, "listening");
+    const address = listener.address();
+    if (!address || typeof address === "string") throw new Error("Expected a TCP listener.");
 
-  const card: AgentCard = {
-    ...metadata,
-    supportedInterfaces: [
-      {
-        url: baseUrl?.href ?? `http://127.0.0.1:${address.port}/`,
-        protocolBinding: "JSONRPC",
-        protocolVersion: "1.0",
-        tenant: "",
+    const card: AgentCard = {
+      ...metadata,
+      supportedInterfaces: [
+        {
+          url: baseUrl?.href ?? `http://127.0.0.1:${address.port}/`,
+          protocolBinding: "JSONRPC",
+          protocolVersion: "1.0",
+          tenant: "",
+        },
+      ],
+    };
+    const requestHandler = createRequestHandler(card);
+    const discovery = agentCardHandler({ agentCardProvider: requestHandler });
+    const rpc = jsonRpcHandler({ requestHandler, userBuilder: UserBuilder.noAuthentication });
+    registerProbes(app);
+    app.use("/.well-known/agent-card.json", discovery);
+    app.post("/", rpc);
+
+    function shutdown() {
+      const deadline = setTimeout(() => listener.closeAllConnections(), options.shutdownTimeoutMs);
+      deadline.unref();
+      listener.close(() => {
+        clearTimeout(deadline);
+        // Cleanup may await I/O; hold the event loop until it settles, bounded by the drain budget.
+        const hold = setTimeout(() => {}, options.shutdownTimeoutMs);
+        void cleanup().finally(() => clearTimeout(hold));
+      });
+    }
+    process.once("SIGTERM", shutdown);
+    process.once("SIGINT", shutdown);
+    listener.once("close", () => {
+      process.off("SIGTERM", shutdown);
+      process.off("SIGINT", shutdown);
+    });
+
+    console.log(`A2A listening on port ${address.port}`);
+    return {
+      port: address.port,
+      close: async () => {
+        const { promise, resolve, reject } = Promise.withResolvers<void>();
+        try {
+          listener.close((error) => (error ? reject(error) : resolve()));
+          await promise;
+        } finally {
+          await cleanup();
+        }
       },
-    ],
-  };
-  const requestHandler = createRequestHandler(card);
-  const discovery = agentCardHandler({ agentCardProvider: requestHandler });
-  const rpc = jsonRpcHandler({ requestHandler, userBuilder: UserBuilder.noAuthentication });
-  registerProbes(app);
-  app.use("/.well-known/agent-card.json", discovery);
-  app.post("/", rpc);
-
-  function shutdown() {
-    const deadline = setTimeout(() => server.closeAllConnections(), options.shutdownTimeoutMs);
-    deadline.unref();
-    server.close(() => clearTimeout(deadline));
+    };
+  } catch (error) {
+    if (server?.listening) server.close();
+    await cleanup();
+    throw error;
   }
-  process.once("SIGTERM", shutdown);
-  process.once("SIGINT", shutdown);
-  server.once("close", () => {
-    process.off("SIGTERM", shutdown);
-    process.off("SIGINT", shutdown);
-  });
-
-  console.log(`A2A listening on port ${address.port}`);
-  return {
-    port: address.port,
-    close: () => {
-      const { promise, resolve, reject } = Promise.withResolvers<void>();
-      server.close((error) => (error ? reject(error) : resolve()));
-      return promise;
-    },
-  };
 }

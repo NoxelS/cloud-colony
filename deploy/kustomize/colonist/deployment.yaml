@@ -16,6 +16,10 @@ metadata:
     app.kubernetes.io/part-of: cloud-colony
 spec:
   replicas: 1
+  # The session database has one writer. Recreate stops the old pod before the new one starts;
+  # RollingUpdate would briefly run two pods against the same claim.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: colonist
@@ -32,6 +36,9 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
+        # The sessions claim is group-writable for the runtime user, so SQLite can create its
+        # database and WAL/SHM sidecars on the read-only-rootfs pod.
+        fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 620
@@ -91,7 +98,13 @@ spec:
             - name: config
               mountPath: /etc/colonist
               readOnly: true
+            # Read-write: the SQLite database and its WAL/SHM sidecars live here.
+            - name: sessions
+              mountPath: /var/lib/colonist
       volumes:
         - name: config
           configMap:
             name: colonist-config
+        - name: sessions
+          persistentVolumeClaim:
+            claimName: colonist-sessions
