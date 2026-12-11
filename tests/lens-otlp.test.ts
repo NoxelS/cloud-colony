@@ -147,3 +147,44 @@ it("uses a link context as the parent of a new root span", async () => {
     vi.unstubAllGlobals();
   }
 });
+it("adopts a late submit link without exporting the diagnostic span", async () => {
+  const requests: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      requests.push(String(init?.body));
+      return new Response("{}", { status: 200 });
+    }),
+  );
+  try {
+    const telemetry = new LensOtlpTelemetry("http://localhost:4318/v1/traces", "key", "test-agent");
+    const taskId = "task-123";
+    await telemetry.startSessionTurn(taskId, { name: "agent" }, async (agent) => {
+      await telemetry.startSpan({ name: "pi.durable.submit" }, async (submit) => {
+        submit.addLink({ context: agent });
+        await submit.startSpan({ name: "pi.ai.request" }, async () => {});
+      });
+    });
+    await telemetry.flush();
+    const spans = requests.flatMap((request) => {
+      const body: {
+        resourceSpans: {
+          scopeSpans: {
+            spans: { name: string; traceId: string; spanId: string; parentSpanId?: string }[];
+          }[];
+        }[];
+      } = JSON.parse(request);
+      return body.resourceSpans.flatMap((resource) =>
+        resource.scopeSpans.flatMap((scope) => scope.spans),
+      );
+    });
+    const agent = spans.find(({ name }) => name === "agent");
+    const chat = spans.find(({ name }) => name === "pi.ai.request");
+    expect(agent).toBeDefined();
+    if (!agent) throw new Error("Missing session-turn agent span.");
+    expect(chat).toMatchObject({ traceId: agent.traceId, parentSpanId: agent.spanId });
+    expect(spans.some(({ name }) => name === "pi.durable.submit")).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

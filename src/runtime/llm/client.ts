@@ -230,7 +230,7 @@ function persistedId(value: string | number, label: string): number {
 }
 
 export interface SessionGenerator {
-  generate(turn: Turn): Promise<string>;
+  generate(turn: Turn, turnContext: Context): Promise<string>;
   close(): Promise<void>;
 }
 
@@ -383,10 +383,10 @@ export async function createSessionGenerator(
   }
 
   return {
-    async generate(turn) {
+    async generate(turn, turnContext) {
       if (closed) throw new Error("The session generator is closed.");
       const conversation = await conversationFor(turn.contextId);
-      const storedPrompt = await turnPrompt(conversation, turn.messageId, prompts, workerContext);
+      const storedPrompt = await turnPrompt(conversation, turn.messageId, prompts, turnContext);
       const snapshot: PromptSnapshot = {
         base: storedPrompt.base,
         ...(storedPrompt.operator === null ? {} : { operator: storedPrompt.operator }),
@@ -395,12 +395,12 @@ export async function createSessionGenerator(
         ...(storedPrompt.version === null ? {} : { version: storedPrompt.version }),
         ...(storedPrompt.environment === null ? {} : { environment: storedPrompt.environment }),
       };
-      promptTelemetry(workerContext, snapshot, turn.text);
+      promptTelemetry(turnContext, snapshot, turn.text);
       let submission: Submission | undefined;
       if (turn.submissionId !== undefined) {
         submission = await harness.submission(
           persistedId(turn.submissionId, "Stored Pi submission ID") as SubmissionId,
-          workerContext,
+          turnContext,
         );
         if (!submission) throw new Error("The session submission is missing from Pi storage.");
       } else {
@@ -419,11 +419,11 @@ export async function createSessionGenerator(
             },
           };
         }
-        submission = await conversation.submit(input, workerContext);
+        submission = await conversation.submit(input, turnContext);
         await repository.recordSubmission(turn.messageId, String(submission.id));
       }
-      const settled = await submission.wait(workerContext);
-      return await settledAnswer(conversation, settled, model, workerContext);
+      const settled = await submission.wait(turnContext);
+      return await settledAnswer(conversation, settled, model, turnContext);
     },
     async close() {
       if (!closing) {
