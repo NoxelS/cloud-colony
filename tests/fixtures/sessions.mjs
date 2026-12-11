@@ -1,17 +1,25 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const faultMode = process.argv[2] ?? "recorded";
+const tracing = faultMode !== "untraced";
 const directory = await mkdtemp(join(tmpdir(), "cloud-colony-sessions-"));
+const toolFile = join(directory, "tool-input.txt");
+await writeFile(toolFile, "durable tool marker");
 const firstRequest = Promise.withResolvers();
 const releaseFirst = Promise.withResolvers();
 const pendingRequest = Promise.withResolvers();
 const releasePending = Promise.withResolvers();
+let persistedCarrier;
+const spans = [];
+let traceRequests = 0;
 const durableStreamRequest = Promise.withResolvers();
 const releaseDurableStream = Promise.withResolvers();
 
@@ -82,10 +90,31 @@ async function receiveToEnd(reader, events, label) {
     events.push(event);
   }
 }
+
 let upstreamRequests = 0;
+let toolSubmitted = false;
 const mock = createServer(async (request, response) => {
   let body = "";
   for await (const chunk of request) body += chunk;
+  if (request.url === "/v1/traces") {
+    assert.equal(request.headers.authorization, "Bearer session-tracing-key");
+    traceRequests += 1;
+    const payload = JSON.parse(body);
+    const exported = payload.resourceSpans.flatMap(({ scopeSpans }) =>
+      scopeSpans.flatMap(({ spans }) => spans),
+    );
+    spans.push(...exported);
+    const blocked = exported.some(
+      ({ name, attributes }) =>
+        name === "session-test" &&
+        attributes.some(
+          ({ key, value }) =>
+            key === "gen_ai.input.messages" && value.stringValue?.includes("blocking turn"),
+        ),
+    );
+    response.writeHead(blocked ? 503 : 200).end();
+    return;
+  }
   const payload = JSON.parse(body);
   upstreamRequests += 1;
   const userMessages = payload.messages.filter(({ role }) => role === "user");
@@ -115,7 +144,7 @@ const mock = createServer(async (request, response) => {
       },
     ]);
   }
-  if (currentText === "unrelated question") {
+  if (currentText === "unrelated question" && !toolSubmitted) {
     assert.deepEqual(
       userMessages.map(({ content }) => content),
       ["unrelated question"],
@@ -123,6 +152,17 @@ const mock = createServer(async (request, response) => {
     assert.equal(
       payload.messages.some(({ role }) => role === "assistant"),
       false,
+    );
+  }
+  if (
+    tracing &&
+    currentText === "unrelated question" &&
+    payload.messages.some(({ role }) => role === "tool")
+  ) {
+    assert.ok(
+      payload.messages.some(
+        ({ role, content }) => role === "tool" && content.includes("durable tool marker"),
+      ),
     );
   }
 
@@ -140,6 +180,14 @@ const mock = createServer(async (request, response) => {
     return;
   }
   response.writeHead(200, { "content-type": "text/event-stream" });
+  if (tracing && currentText === "unrelated question" && !toolSubmitted) {
+    toolSubmitted = true;
+    response.end(
+      `data: ${JSON.stringify({ id: "session-test", object: "chat.completion.chunk", created: 0, model: "mock", choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call-read", type: "function", function: { name: "read", arguments: JSON.stringify({ path: toolFile }) } }] }, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`,
+    );
+    return;
+  }
+
   if (currentText === "fail me") {
     response.end(
       `data: ${JSON.stringify({ id: "session-test", object: "chat.completion.chunk", created: 0, model: "mock", choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: "length" }] })}\n\ndata: [DONE]\n\n`,
@@ -171,7 +219,7 @@ try {
   const configPath = join(directory, "colonist.yaml");
   await writeFile(
     configPath,
-    `apiVersion: cloud-colony/v1\nkind: Colonist\nmetadata:\n  id: session-test\n  description: Test durable sessions.\nmodel:\n  provider: litellm\n  id: mock\n  contextWindow: 65536\n  maxTokens: 1024\n  reasoning: false\nserver:\n  port: 0\nsessions:\n  storage:\n    kind: sqlite\n    path: ${database}\n`,
+    `apiVersion: cloud-colony/v1\nkind: Colonist\nmetadata:\n  id: session-test\n  description: Test durable sessions.\nmodel:\n  provider: litellm\n  id: mock\n  contextWindow: 65536\n  maxTokens: 1024\n  reasoning: false\n${tracing ? "capabilities:\n  tools:\n    allow: [read]\n" : ""}server:\n  port: 0\nsessions:\n  storage:\n    kind: sqlite\n    path: ${database}\n`,
   );
   const env = {
     ...process.env,
@@ -179,6 +227,8 @@ try {
     COLONIST_BASE_URL: undefined,
     LITELLM_BASE_URL: `http://127.0.0.1:${mockAddress.port}/v1`,
     LITELLM_API_KEY: "fixture-key",
+    LENS_OTLP_ENDPOINT: tracing ? `http://127.0.0.1:${mockAddress.port}/v1/traces` : undefined,
+    LITELLM_TRACING_KEY: tracing ? "session-tracing-key" : undefined,
   };
   const base = resolve("dist/agents/colonist/index.js");
   const versionHeaders = { "content-type": "application/json", "A2A-Version": "1.0" };
@@ -275,8 +325,39 @@ try {
     if (working.result?.status?.state === "TASK_STATE_WORKING") break;
     await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
   }
-  assert.equal(working?.result?.status?.state, "TASK_STATE_WORKING", JSON.stringify(working));
-
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(database);
+  let recordedSubmissionId;
+  try {
+    const mappingDeadline = Date.now() + 10_000;
+    while (Date.now() < mappingDeadline) {
+      recordedSubmissionId = db
+        .prepare("SELECT submission_id FROM colony_turns WHERE message_id = ?")
+        .get("recover-me")?.submission_id;
+      if (recordedSubmissionId) break;
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
+    }
+  } finally {
+    db.close();
+  }
+  assert.ok(recordedSubmissionId, "submission mapping was not recorded before recovery");
+  if (tracing) {
+    const { BACKGROUND_CONTEXT } = await import("@earendil-works/chord/context");
+    const { openSqliteSessions } = await import(
+      pathToFileURL(resolve("dist/runtime/sessions/sqlite.js")).href
+    );
+    const opened = await openSqliteSessions(database);
+    try {
+      const submission = await opened.storage.submission(
+        Number(recordedSubmissionId),
+        BACKGROUND_CONTEXT,
+      );
+      persistedCarrier = submission?.trace;
+      assert.ok(persistedCarrier, "Pi submission did not persist its trace carrier");
+    } finally {
+      await opened.storage.close(BACKGROUND_CONTEXT);
+    }
+  }
   colonist.child.kill("SIGKILL");
   await colonist.exited;
   children.delete(colonist.child);
@@ -299,7 +380,7 @@ try {
       db.close();
     }
   } else {
-    assert.equal(faultMode, "recorded");
+    assert.ok(faultMode === "recorded" || faultMode === "untraced");
   }
   releaseFirst.resolve();
 
@@ -432,7 +513,7 @@ try {
     await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
   }
   assert.equal(unrelatedTask?.result?.status?.state, "TASK_STATE_COMPLETED");
-  assert.equal(upstreamRequests, 5);
+  assert.equal(upstreamRequests, tracing ? 6 : 5);
   const unrelatedPayload = await rpc(
     colonist.origin,
     "GetTask",
@@ -460,7 +541,7 @@ try {
     [receipt.id, replyReceipt[1]],
   );
   assert.ok(multipleReferences.error);
-  assert.equal(upstreamRequests, 5);
+  assert.equal(upstreamRequests, tracing ? 6 : 5);
 
   const pending = await send(
     colonist.origin,
@@ -485,7 +566,7 @@ try {
     [pending.result.task.id],
   );
   assert.ok(pendingReference.error);
-  assert.equal(upstreamRequests, 6);
+  assert.equal(upstreamRequests, tracing ? 7 : 6);
   releasePending.resolve();
   const pendingDeadline = Date.now() + 10_000;
   let pendingComplete;
@@ -524,7 +605,7 @@ try {
     [failed.result.task.id],
   );
   assert.ok(failedReference.error);
-  assert.equal(upstreamRequests, 7);
+  assert.equal(upstreamRequests, tracing ? 8 : 7);
 
   const blocking = await send(
     colonist.origin,
@@ -537,7 +618,7 @@ try {
   const blockingTask = blocking.result?.task;
   assert.equal(blockingTask?.status?.state, "TASK_STATE_COMPLETED", JSON.stringify(blocking));
   assert.equal(blockingTask.status.message.parts[0].text, "persisted answer");
-  assert.equal(upstreamRequests, 8);
+  assert.equal(upstreamRequests, tracing ? 9 : 8);
 
   const unknownResume = spawn(
     process.execPath,
@@ -563,9 +644,10 @@ try {
     children.delete(unknownResume);
   }
   assert.equal(unknownResumeOutput, "");
-  assert.equal(upstreamRequests, 8, "unknown resume IDs do not accept queued input");
+  assert.equal(upstreamRequests, tracing ? 9 : 8, "unknown resume IDs do not accept queued input");
 
-  if (faultMode === "recorded") {
+  // Tools suppress provisional text until settlement, so streaming previews are exercised without them.
+  if (faultMode === "untraced") {
     const streamPost = (id, method, params, signal) =>
       fetch(colonist.origin, {
         method: "POST",
@@ -754,6 +836,79 @@ try {
   colonist.child.kill("SIGTERM");
   assert.deepEqual(await colonist.exited, [0, null], colonist.getErrors());
   children.delete(colonist.child);
+  if (tracing) {
+    const deadline = Date.now() + 5_000;
+    while (
+      Date.now() < deadline &&
+      !spans.some(
+        ({ name, attributes }) =>
+          name === "session-test" &&
+          attributes.some(
+            ({ key, value }) =>
+              key === "gen_ai.input.messages" && value.stringValue?.includes("blocking turn"),
+          ),
+      )
+    ) {
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
+    }
+    const value = (span, key) =>
+      span.attributes.find((attribute) => attribute.key === key)?.value.stringValue;
+    const rootFor = (text) =>
+      spans.find(
+        (span) =>
+          span.name === "session-test" &&
+          value(span, "gen_ai.input.messages")?.includes(`"content":"${text}"`),
+      );
+    const hello = rootFor("hello");
+    assert.ok(hello, `Missing hello agent root: ${JSON.stringify(spans)}`);
+    const identity = createHash("sha256")
+      .update("cloud-colony.session-turn:")
+      .update(receipt.id)
+      .digest("hex");
+    assert.equal(hello.traceId, identity.slice(0, 32));
+    assert.equal(hello.spanId, identity.slice(32, 48));
+    assert.deepEqual(persistedCarrier, { traceId: hello.traceId, spanId: hello.spanId });
+    assert.equal(hello.parentSpanId, undefined);
+    assert.equal(hello.status.code, 1);
+    assert.ok(value(hello, "gen_ai.output.messages")?.includes("first answer"));
+    const resumedChat = spans.find(
+      (span) =>
+        span.name === "pi.ai.request" &&
+        span.traceId === hello.traceId &&
+        span.parentSpanId === hello.spanId,
+    );
+    assert.ok(resumedChat, `Missing resumed chat child: ${JSON.stringify(spans)}`);
+    const toolRoot = rootFor("unrelated question");
+    assert.ok(toolRoot);
+    const toolTrace = spans.filter(
+      (span) => span.traceId === toolRoot.traceId && span.parentSpanId === toolRoot.spanId,
+    );
+    assert.ok(toolTrace.filter(({ name }) => name === "pi.ai.request").length >= 2);
+    assert.ok(
+      toolTrace.some(
+        (span) =>
+          span.name === "read" &&
+          value(span, "gen_ai.operation.name") === "execute_tool" &&
+          value(span, "gen_ai.tool.call.id") === "call-read",
+      ),
+    );
+    const newer = rootFor("newer turn");
+    assert.ok(newer && newer.spanId !== hello.spanId);
+    const failed = rootFor("fail me");
+    assert.equal(failed?.status.code, 2);
+    assert.ok(failed?.status.message?.includes("model.maxTokens"));
+    assert.ok(
+      spans.some(
+        (span) =>
+          span.name === "pi.ai.request" &&
+          span.traceId === failed.traceId &&
+          span.parentSpanId === failed.spanId,
+      ),
+    );
+    assert.ok(colonist.getErrors().includes("HTTP 503"), colonist.getErrors());
+  } else {
+    assert.equal(traceRequests, 0);
+  }
 } finally {
   releaseFirst.resolve();
   releaseDurableStream.resolve();

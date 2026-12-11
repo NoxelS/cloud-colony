@@ -104,6 +104,13 @@ export async function bootstrap(argv: string[]): Promise<void> {
           config.runtime.telemetry.exportTimeoutMs,
         )
       : undefined;
+  const agentSpanOptions = {
+    name: config.metadata.id,
+    attributes: {
+      "gen_ai.operation.name": "invoke_agent",
+      "gen_ai.agent.name": config.metadata.id,
+    },
+  };
 
   // The base prompt names only what the composition enabled, so it is built after compose. The
   // optional overlay is loaded before anything listens: an unreadable prompt must not serve a card.
@@ -171,39 +178,41 @@ export async function bootstrap(argv: string[]): Promise<void> {
           config.runtime,
           opened.storage,
           opened.repository,
-          BACKGROUND_CONTEXT,
+          telemetry ? withTelemetry(telemetry, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT,
         )
       : undefined;
   } catch (error) {
     await opened?.storage.close(BACKGROUND_CONTEXT).catch(() => {});
     throw error;
   }
+  const activeSessionGenerator = sessionGenerator;
   const sessions =
-    opened && sessionGenerator
-      ? createSessionService(opened.repository, sessionGenerator.generate)
+    opened && activeSessionGenerator
+      ? createSessionService(opened.repository, (turn, observe) =>
+          telemetry
+            ? telemetry.startSessionTurn(turn.taskId, agentSpanOptions, (span) =>
+                activeSessionGenerator.generate(
+                  turn,
+                  withTelemetry(span, BACKGROUND_CONTEXT),
+                  observe,
+                ),
+              )
+            : activeSessionGenerator.generate(turn, BACKGROUND_CONTEXT, observe),
+        )
       : undefined;
   // Harness.close owns the shared Pi storage and SQLite connection.
   const closeSessions = sessionGenerator ? () => sessionGenerator.close() : undefined;
-
   const reply = createMessageReply({
     peers,
     generate: async (text, options) => {
       try {
         if (telemetry) {
-          return await telemetry.startSpan(
-            {
-              name: config.metadata.id,
-              attributes: {
-                "gen_ai.operation.name": "invoke_agent",
-                "gen_ai.agent.name": config.metadata.id,
-              },
-            },
-            (span) =>
-              generate({
-                text,
-                ...options,
-                context: withTelemetry(span, BACKGROUND_CONTEXT),
-              }),
+          return await telemetry.startSpan(agentSpanOptions, (span) =>
+            generate({
+              text,
+              ...options,
+              context: withTelemetry(span, BACKGROUND_CONTEXT),
+            }),
           );
         }
         return await generate({ text, ...options, context: BACKGROUND_CONTEXT });

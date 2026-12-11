@@ -459,7 +459,7 @@ function persistedId(value: string | number, label: string): number {
 }
 
 export interface SessionGenerator {
-  generate(turn: Turn, observe?: ExecutionObserver): Promise<string>;
+  generate(turn: Turn, turnContext: Context, observe?: ExecutionObserver): Promise<string>;
   close(): Promise<void>;
 }
 
@@ -642,10 +642,10 @@ export async function createSessionGenerator(
   }
 
   return {
-    async generate(turn, observe) {
+    async generate(turn, turnContext, observe) {
       if (closed) throw new Error("The session generator is closed.");
       const conversation = await conversationFor(turn.contextId);
-      const storedPrompt = await turnPrompt(conversation, turn.messageId, prompts, workerContext);
+      const storedPrompt = await turnPrompt(conversation, turn.messageId, prompts, turnContext);
       const snapshot: PromptSnapshot = {
         base: storedPrompt.base,
         ...(storedPrompt.operator === null ? {} : { operator: storedPrompt.operator }),
@@ -654,7 +654,7 @@ export async function createSessionGenerator(
         ...(storedPrompt.version === null ? {} : { version: storedPrompt.version }),
         ...(storedPrompt.environment === null ? {} : { environment: storedPrompt.environment }),
       };
-      promptTelemetry(workerContext, snapshot, turn.text);
+      promptTelemetry(turnContext, snapshot, turn.text);
       const storedSubmissionId =
         turn.submissionId === undefined
           ? undefined
@@ -663,10 +663,10 @@ export async function createSessionGenerator(
         harness,
         conversation,
         model,
-        workerContext,
+        turnContext,
         async () => {
           if (storedSubmissionId !== undefined) {
-            const submission = await harness.submission(storedSubmissionId, workerContext);
+            const submission = await harness.submission(storedSubmissionId, turnContext);
             if (!submission) throw new Error("The session submission is missing from Pi storage.");
             return submission;
           }
@@ -685,7 +685,7 @@ export async function createSessionGenerator(
               },
             };
           }
-          const submission = await conversation.submit(input, workerContext);
+          const submission = await conversation.submit(input, turnContext);
           await repository.recordSubmission(turn.messageId, String(submission.id));
           return submission;
         },

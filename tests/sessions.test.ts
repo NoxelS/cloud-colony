@@ -4,8 +4,8 @@ import { it } from "vitest";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-it.each(["recorded", "missing-submission"])(
-  "recovers and resumes a durable task with %s submission mapping (recorded case also verifies streaming)",
+it.each(["recorded", "missing-submission", "untraced"])(
+  "recovers and resumes a durable task with %s submission mapping (traced cases verify telemetry, untraced verifies streaming)",
   (mode) => {
     const result = spawnSync(process.execPath, ["tests/fixtures/sessions.mjs", mode], {
       cwd: root,
