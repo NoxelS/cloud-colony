@@ -95,6 +95,23 @@ function reply(kind: "message" | "task", text: string): Response {
         };
   return Response.json({ jsonrpc: "2.0", id: 1, result });
 }
+function taskReplyWithArtifact(statusText: string, artifactText: string): Response {
+  return Response.json({
+    jsonrpc: "2.0",
+    id: 1,
+    result: {
+      task: {
+        id: "task-1",
+        contextId: "c",
+        status: {
+          state: "TASK_STATE_COMPLETED",
+          message: { parts: [{ text: statusText }] },
+        },
+        artifacts: [{ artifactId: "a", name: "result", parts: [{ text: artifactText }] }],
+      },
+    },
+  });
+}
 
 /** A gateway that answers discovery and then the message. */
 function stubPeer(options: {
@@ -249,6 +266,40 @@ it("reads a task artifact when the status message carries no text", async () => 
     await server.close();
   }
 });
+
+it.each([
+  {
+    statusText: "From the task.",
+    artifactText: "From the task.",
+    expected: "From the task.",
+  },
+  {
+    statusText: "Status details.",
+    artifactText: "From an artifact.",
+    expected: "Status details.\nFrom an artifact.",
+  },
+  {
+    statusText: "From the task. ",
+    artifactText: "From the task.",
+    expected: "From the task.\nFrom the task.",
+  },
+])(
+  "combines peer status and artifact text when status is $statusText",
+  async ({ statusText, artifactText, expected }) => {
+    stubGateway(({ path }) =>
+      path.endsWith("/.well-known/agent-card.json")
+        ? peerCard("hello-world")
+        : taskReplyWithArtifact(statusText, artifactText),
+    );
+    const { server, origin } = await serve(["hello-world"]);
+    try {
+      const response = await sendMessage(origin, textParams("Hello", { delegate: "hello-world" }));
+      expect(response.result?.message?.parts?.[0]?.text).toBe(expected);
+    } finally {
+      await server.close();
+    }
+  },
+);
 
 it("accepts the delegate on message metadata too", async () => {
   stubPeer({ name: "hello-world" });

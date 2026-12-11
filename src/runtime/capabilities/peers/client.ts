@@ -71,9 +71,15 @@ function replyText(result: unknown): string {
   const { message, task } = parsed.data;
   if (message) return joinText(message.parts);
   if (!task) return "";
+  const statusParts = task.status?.message?.parts;
+  const statusText = joinText(statusParts);
+  const statusKey = (statusParts ?? []).map((part) => part.text).join("\n");
+  const artifacts = task.artifacts ?? [];
   return [
-    joinText(task.status?.message?.parts),
-    ...(task.artifacts ?? []).map((artifact) => joinText(artifact.parts)),
+    statusText,
+    ...artifacts
+      .filter((artifact) => artifact.parts.map((part) => part.text).join("\n") !== statusKey)
+      .map((artifact) => joinText(artifact.parts)),
   ]
     .filter(Boolean)
     .join("\n")

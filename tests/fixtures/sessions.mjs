@@ -20,6 +20,77 @@ const releasePending = Promise.withResolvers();
 let persistedCarrier;
 const spans = [];
 let traceRequests = 0;
+const durableStreamRequest = Promise.withResolvers();
+const releaseDurableStream = Promise.withResolvers();
+
+function withinDeadline(promise, label, timeoutMs = 5_000) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} exceeded ${timeoutMs} ms`)), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function createSseReader(response) {
+  const source = response.body?.getReader();
+  assert.ok(source, "The streaming response has a body");
+  const decoder = new TextDecoder();
+  const queued = [];
+  let buffer = "";
+
+  function enqueue(frame) {
+    const data = frame
+      .split(/\r?\n/u)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).replace(/^ /u, ""))
+      .join("\n");
+    if (data) queued.push(JSON.parse(data));
+  }
+
+  return {
+    async next() {
+      while (!queued.length) {
+        const { done, value } = await source.read();
+        if (done) {
+          buffer += decoder.decode();
+          if (buffer.trim()) enqueue(buffer);
+          return queued.shift();
+        }
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split(/\r?\n\r?\n/u);
+        buffer = frames.pop() ?? "";
+        for (const frame of frames) enqueue(frame);
+      }
+      return queued.shift();
+    },
+    cancel() {
+      return source.cancel();
+    },
+  };
+}
+
+async function nextStreamEvent(reader, label) {
+  const event = await withinDeadline(reader.next(), label);
+  assert.ok(event, `SSE ended before ${label}`);
+  return event;
+}
+
+async function receiveUntil(reader, events, predicate, label) {
+  while (true) {
+    const event = await nextStreamEvent(reader, label);
+    events.push(event);
+    if (predicate(event)) return event;
+  }
+}
+
+async function receiveToEnd(reader, events, label) {
+  while (true) {
+    const event = await withinDeadline(reader.next(), label);
+    if (!event) return;
+    events.push(event);
+  }
+}
+
 let upstreamRequests = 0;
 let toolSubmitted = false;
 const mock = createServer(async (request, response) => {
@@ -95,6 +166,19 @@ const mock = createServer(async (request, response) => {
     );
   }
 
+  if (currentText === "durable stream") {
+    durableStreamRequest.resolve(payload);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(
+      `data: ${JSON.stringify({ id: "session-test", object: "chat.completion.chunk", created: 0, model: "mock", choices: [{ index: 0, delta: { role: "assistant", content: "durable " }, finish_reason: null }] })}\n\n`,
+    );
+    await releaseDurableStream.promise;
+    if (response.destroyed) return;
+    response.end(
+      `data: ${JSON.stringify({ id: "session-test", object: "chat.completion.chunk", created: 0, model: "mock", choices: [{ index: 0, delta: { content: "answer" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+    );
+    return;
+  }
   response.writeHead(200, { "content-type": "text/event-stream" });
   if (tracing && currentText === "unrelated question" && !toolSubmitted) {
     toolSubmitted = true;
@@ -562,6 +646,193 @@ try {
   assert.equal(unknownResumeOutput, "");
   assert.equal(upstreamRequests, tracing ? 9 : 8, "unknown resume IDs do not accept queued input");
 
+  // Tools suppress provisional text until settlement, so streaming previews are exercised without them.
+  if (faultMode === "untraced") {
+    const streamPost = (id, method, params, signal) =>
+      fetch(colonist.origin, {
+        method: "POST",
+        headers: { ...versionHeaders, Accept: "text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+        signal,
+      });
+    const openStream = async (id, method, params, signal) => {
+      const response = await streamPost(id, method, params, signal);
+      assert.match(response.headers.get("content-type") ?? "", /text\/event-stream/u);
+      const reader = createSseReader(response);
+      const first = await nextStreamEvent(reader, `${method} initial Task`);
+      assert.equal(first.id, id);
+      assert.ok(first.result?.task, JSON.stringify(first));
+      return { reader, events: [first], task: first.result.task };
+    };
+    const streamMessage = (messageId, contextId = "") => ({
+      message: {
+        messageId,
+        role: "ROLE_USER",
+        parts: [{ text: "durable stream" }],
+        contextId,
+        taskId: "",
+        referenceTaskIds: [],
+        extensions: [],
+      },
+      configuration: { historyLength: 0 },
+    });
+
+    const previousRequestCount = upstreamRequests;
+    const controller = new AbortController();
+    let firstStream;
+    let resumedStream;
+    try {
+      firstStream = await openStream(
+        "durable-stream-first",
+        "SendStreamingMessage",
+        streamMessage("durable-stream-message"),
+        controller.signal,
+      );
+      const task = firstStream.task;
+      assert.ok(task.id && task.contextId);
+      assert.ok(
+        ["TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"].includes(task.status.state),
+        JSON.stringify(task),
+      );
+      assert.equal((task.history ?? []).length, 0, "historyLength: 0 applies to the first Task");
+      await withinDeadline(durableStreamRequest.promise, "durable upstream generation");
+      const preview = await receiveUntil(
+        firstStream.reader,
+        firstStream.events,
+        (event) => event.result?.artifactUpdate && !event.result.artifactUpdate.lastChunk,
+        "durable provisional artifact",
+      );
+      assert.equal(preview.result.artifactUpdate.taskId, task.id);
+      assert.match(preview.result.artifactUpdate.artifact.parts[0].text, /^durable/u);
+      controller.abort();
+      await firstStream.reader.cancel().catch(() => undefined);
+      const resumeClient = spawn(
+        process.execPath,
+        [
+          resolve(process.cwd(), "dist/cli/a2a-client.js"),
+          colonist.origin,
+          "--stream",
+          "--resume",
+          task.id,
+        ],
+        { cwd: process.cwd(), env, stdio: ["pipe", "pipe", "pipe"] },
+      );
+      children.add(resumeClient);
+      const resumeClientExited = once(resumeClient, "close");
+      const resumeClientReady = Promise.withResolvers();
+      let resumeClientOutput = "";
+      let resumeClientErrors = "";
+      resumeClient.stdout.setEncoding("utf8").on("data", (chunk) => {
+        resumeClientOutput += chunk;
+      });
+      resumeClient.stderr.setEncoding("utf8").on("data", (chunk) => {
+        resumeClientErrors += chunk;
+        if (
+          resumeClientErrors.includes(task.id) &&
+          /TASK_STATE_(?:SUBMITTED|WORKING)/u.test(resumeClientErrors)
+        ) {
+          resumeClientReady.resolve();
+        }
+      });
+      resumeClient.stdin.end("/quit\n");
+      await withinDeadline(resumeClientReady.promise, "streaming CLI task resubscription");
+
+      resumedStream = await openStream("durable-stream-subscribe", "SubscribeToTask", {
+        tenant: "",
+        id: task.id,
+      });
+      const resumed = resumedStream;
+      assert.equal(resumed.task.id, task.id);
+      assert.equal(resumed.task.contextId, task.contextId);
+      releaseDurableStream.resolve();
+      const completedEvent = await receiveUntil(
+        resumed.reader,
+        resumed.events,
+        (event) => event.result?.statusUpdate?.status?.state === "TASK_STATE_COMPLETED",
+        "resubscribed durable completion",
+      );
+      await receiveToEnd(resumed.reader, resumed.events, "durable SubscribeToTask EOF");
+      assert.deepEqual(
+        await withinDeadline(resumeClientExited, "streaming CLI resume exit", 20_000),
+        [0, null],
+        resumeClientErrors,
+      );
+      assert.equal(resumeClientOutput, "durable answer\n");
+      children.delete(resumeClient);
+      assert.equal(completedEvent.result.statusUpdate.taskId, task.id);
+      assert.ok(resumed.events.every((event) => event.id === "durable-stream-subscribe"));
+      const artifactUpdates = resumed.events.flatMap((event) =>
+        event.result?.artifactUpdate ? [event.result.artifactUpdate] : [],
+      );
+      let assembled = "";
+      for (const update of artifactUpdates) {
+        assert.equal(update.taskId, task.id);
+        assert.equal(update.artifact.artifactId, task.id);
+        const partText = update.artifact.parts.map((part) => part.text ?? "").join("");
+        assembled = update.append ? assembled + partText : partText;
+      }
+      assert.equal(assembled, "durable answer");
+      assert.equal(artifactUpdates.filter((update) => update.lastChunk).length, 1);
+      const firstResubscribeArtifact = resumed.events.find((event) => event.result?.artifactUpdate)
+        ?.result.artifactUpdate;
+      assert.ok(firstResubscribeArtifact);
+      assert.notEqual(firstResubscribeArtifact.append, true);
+      assert.equal(
+        firstResubscribeArtifact.artifact.parts[0].text,
+        "durable answer",
+        "A new subscriber assembles from its own full-answer update",
+      );
+      const completionIndex = resumed.events.findIndex(
+        (event) => event.result?.statusUpdate?.status?.state === "TASK_STATE_COMPLETED",
+      );
+      const finalArtifactIndex = resumed.events.findIndex(
+        (event) => event.result?.artifactUpdate?.lastChunk,
+      );
+      assert.ok(finalArtifactIndex >= 0 && finalArtifactIndex < completionIndex);
+
+      const persisted = await rpc(
+        colonist.origin,
+        "GetTask",
+        { tenant: "", id: task.id },
+        "durable-stream-get",
+      );
+      const persistedTask = persisted.result;
+      assert.equal(persistedTask?.status?.state, "TASK_STATE_COMPLETED");
+      assert.equal(persistedTask.status.message.parts[0].text, "durable answer");
+      assert.equal(persistedTask.artifacts[0].parts[0].text, "durable answer");
+
+      const duplicateResponse = await streamPost(
+        "durable-stream-duplicate",
+        "SendStreamingMessage",
+        streamMessage("durable-stream-message", task.contextId),
+      );
+      assert.match(duplicateResponse.headers.get("content-type") ?? "", /text\/event-stream/u);
+      const duplicateReader = createSseReader(duplicateResponse);
+      const duplicateEvents = [];
+      await receiveToEnd(duplicateReader, duplicateEvents, "completed duplicate stream EOF");
+      assert.equal(duplicateEvents.length, 1, JSON.stringify(duplicateEvents));
+      assert.equal(duplicateEvents[0].result.task.id, task.id);
+      assert.equal(duplicateEvents[0].result.task.status.state, "TASK_STATE_COMPLETED");
+      assert.equal(duplicateEvents[0].result.task.artifacts[0].parts[0].text, "durable answer");
+
+      const unknownSubscription = await streamPost("durable-stream-unknown", "SubscribeToTask", {
+        tenant: "",
+        id: "unknown-stream-task",
+      });
+      const unknownResult = await unknownSubscription.json();
+      assert.ok(unknownResult.error, JSON.stringify(unknownResult));
+      assert.equal(
+        upstreamRequests,
+        previousRequestCount + 1,
+        "Resubscription, completed duplicates, and unknown IDs do not rerun the model",
+      );
+    } finally {
+      controller.abort();
+      releaseDurableStream.resolve();
+      await firstStream?.reader.cancel().catch(() => undefined);
+      await resumedStream?.reader.cancel().catch(() => undefined);
+    }
+  }
   colonist.child.kill("SIGTERM");
   assert.deepEqual(await colonist.exited, [0, null], colonist.getErrors());
   children.delete(colonist.child);
@@ -640,6 +911,7 @@ try {
   }
 } finally {
   releaseFirst.resolve();
+  releaseDurableStream.resolve();
   releasePending.resolve();
   for (const child of children) child.kill("SIGKILL");
   await Promise.all([...children].map((child) => once(child, "exit").catch(() => undefined)));

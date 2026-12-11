@@ -1,7 +1,8 @@
-import type { Context } from "@earendil-works/chord/context";
-import { withoutAbortSignal } from "@earendil-works/chord/context";
-import type { Model, MutableModels } from "@earendil-works/pi-ai";
+import { type Context, withAbortSignal, withoutAbortSignal } from "@earendil-works/chord/context";
+import type { AssistantMessage, Model, MutableModels } from "@earendil-works/pi-ai";
 import {
+  type AgentEvent,
+  type AgentEventStream,
   AssistantEntry,
   type Conversation,
   type ConversationId,
@@ -19,6 +20,7 @@ import {
   type SubmissionId,
   section,
   type ToolRegistration,
+  watchEvents,
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { SessionRepository, Turn } from "../sessions/repository.js";
@@ -172,6 +174,233 @@ async function settledAnswer(
   return answer;
 }
 
+export type ExecutionUpdate =
+  | { kind: "text"; text: string }
+  | { kind: "result-chunks"; text: string; ends: readonly number[] }
+  | { kind: "tool"; phase: "started" | "finished" };
+
+export type ExecutionObserver = (update: ExecutionUpdate) => void;
+
+export interface GenerateTextOptions {
+  readonly signal?: AbortSignal;
+  readonly observe?: ExecutionObserver;
+  readonly requestId?: string;
+}
+
+interface RunObservation {
+  accept(events: readonly AgentEvent[]): void;
+  settle(answer: string, watchAvailable: boolean): void;
+  disable(): void;
+}
+
+function runObservation(
+  observe: ExecutionObserver,
+  submissionId: SubmissionId | undefined,
+  requestId: string | undefined,
+  toolsEnabled: boolean,
+): RunObservation {
+  let enabled = true;
+  let inRun = false;
+  let target = submissionId;
+  let dirty = false;
+  let latestText = "";
+  let publishedText = "";
+  let chunkEnds: number[] = [];
+  const blocks = new Map<number, string>();
+
+  function publish(update: ExecutionUpdate): void {
+    if (!enabled) return;
+    try {
+      observe(update);
+    } catch {
+      enabled = false;
+      chunkEnds = [];
+    }
+  }
+
+  function reset(): void {
+    blocks.clear();
+    latestText = "";
+    chunkEnds = [];
+    dirty = true;
+  }
+
+  function setMessage(message: AssistantMessage | undefined): void {
+    blocks.clear();
+    message?.content.forEach((block, index) => {
+      if (block.type === "text") blocks.set(index, block.text);
+    });
+    dirty = true;
+  }
+
+  function setBlock(index: number, block: AssistantMessage["content"][number]): void {
+    if (block.type === "text") blocks.set(index, block.text);
+    else blocks.delete(index);
+    dirty = true;
+  }
+
+  function currentText(): string {
+    return [...blocks]
+      .sort(([left], [right]) => left - right)
+      .map(([, text]) => text)
+      .join("")
+      .trim();
+  }
+
+  function flush(): void {
+    if (!dirty) return;
+    dirty = false;
+    const text = currentText();
+    if (!toolsEnabled) {
+      latestText = text;
+      if (text !== publishedText) {
+        publishedText = text;
+        publish({ kind: "text", text });
+      }
+      return;
+    }
+    if (text === latestText) return;
+    if (text.startsWith(latestText)) {
+      if (text.length > latestText.length) chunkEnds.push(text.length);
+    } else {
+      chunkEnds = text ? [text.length] : [];
+    }
+    latestText = text;
+  }
+
+  function accept(events: readonly AgentEvent[]): void {
+    if (!enabled) return;
+    for (const event of events) {
+      if (
+        target === undefined &&
+        requestId !== undefined &&
+        event.type === "submission" &&
+        event.record.requestId === requestId
+      ) {
+        target = event.record.id;
+      }
+    }
+    dirty = false;
+    for (const event of events) {
+      if (event.type === "snapshot") {
+        inRun = target !== undefined && event.run?.inputs.includes(target) === true;
+        if (inRun) {
+          if (event.generation?.message) setMessage(event.generation.message);
+          else reset();
+        }
+        continue;
+      }
+      if (event.type === "run_start") {
+        inRun = target !== undefined && event.inputs.includes(target);
+        if (inRun) reset();
+        continue;
+      }
+      if (event.type === "run_end") {
+        if (target !== undefined && event.inputs.includes(target)) inRun = false;
+        continue;
+      }
+      if (!inRun) continue;
+      if (event.type === "turn_start" || event.type === "auto_retry_start") {
+        reset();
+      } else if (event.type === "tool_execution_start") {
+        reset();
+        publish({ kind: "tool", phase: "started" });
+      } else if (event.type === "tool_execution_end") {
+        reset();
+        publish({ kind: "tool", phase: "finished" });
+      } else if (event.type === "message_start") {
+        if (event.message.role === "assistant") setMessage(event.message);
+      } else if (event.type === "message_update") {
+        for (const change of event.changes) {
+          if (change.type === "message") {
+            setMessage(change.message);
+          } else if (change.type === "text_delta") {
+            blocks.set(change.contentIndex, (blocks.get(change.contentIndex) ?? "") + change.delta);
+            dirty = true;
+          } else if (
+            change.type === "text_start" ||
+            change.type === "thinking_start" ||
+            change.type === "toolcall_start" ||
+            change.type === "block"
+          ) {
+            setBlock(change.contentIndex, change.block);
+          }
+        }
+      }
+    }
+    flush();
+  }
+
+  return {
+    accept,
+    settle(answer, watchAvailable) {
+      const ends = chunkEnds.filter((end) => end < answer.length);
+      if (
+        enabled &&
+        watchAvailable &&
+        toolsEnabled &&
+        latestText &&
+        answer.startsWith(latestText) &&
+        ends.length > 0
+      ) {
+        publish({ kind: "result-chunks", text: answer, ends });
+      }
+    },
+    disable() {
+      enabled = false;
+      chunkEnds = [];
+    },
+  };
+}
+
+async function runSubmission(
+  harness: Harness,
+  conversation: Conversation,
+  model: Model<"openai-completions">,
+  context: Context,
+  submit: () => Promise<Submission>,
+  options: {
+    readonly observe?: ExecutionObserver;
+    readonly requestId?: string;
+    readonly submissionId?: SubmissionId;
+    readonly toolsEnabled: boolean;
+  },
+): Promise<string> {
+  let stream: AgentEventStream | undefined;
+  let observation: RunObservation | undefined;
+  if (options.observe) {
+    try {
+      stream = await watchEvents(harness, conversation.id, context);
+      observation = runObservation(
+        options.observe,
+        options.submissionId,
+        options.requestId,
+        options.toolsEnabled,
+      );
+      observation.accept([stream.snapshot]);
+      stream.start(async (events) => observation?.accept(events));
+      void stream.closed.then(
+        () => observation?.disable(),
+        () => observation?.disable(),
+      );
+    } catch {
+      observation?.disable();
+      await stream?.stop().catch(() => {});
+      stream = undefined;
+      observation = undefined;
+    }
+  }
+  try {
+    const submission = await submit();
+    const settled = await submission.wait(context);
+    const answer = await settledAnswer(conversation, settled, model, context);
+    observation?.settle(answer, stream !== undefined);
+    return answer;
+  } finally {
+    await stream?.stop().catch(() => {});
+  }
+}
+
 async function turnPrompt(
   conversation: Conversation,
   messageId: string,
@@ -230,7 +459,7 @@ function persistedId(value: string | number, label: string): number {
 }
 
 export interface SessionGenerator {
-  generate(turn: Turn, turnContext: Context): Promise<string>;
+  generate(turn: Turn, turnContext: Context, observe?: ExecutionObserver): Promise<string>;
   close(): Promise<void>;
 }
 
@@ -242,7 +471,7 @@ export class ModelRequestError extends Error {
   }
 }
 
-export interface GenerateTextContext {
+export interface GenerateTextContext extends GenerateTextOptions {
   readonly context: Context;
   /** The incoming A2A text: the actual user message, not a fixed probe. */
   readonly text: string;
@@ -269,7 +498,14 @@ export function createTextGenerator(
   settings: ResolvedModelSettings,
   runtime: RuntimeLimitsConfig,
 ): GenerateText {
-  return async function generate({ context, text }: GenerateTextContext): Promise<string> {
+  return async function generate({
+    context,
+    text,
+    signal,
+    observe,
+    requestId,
+  }: GenerateTextContext): Promise<string> {
+    const requestContext = signal ? withAbortSignal(signal, context) : context;
     const snapshot = prompts.snapshot();
     const registry = createRegistry();
     registry.install(promptExtension(snapshot));
@@ -279,26 +515,49 @@ export function createTextGenerator(
       new MemoryStorage(),
       {
         models,
-        telemetry: context.telemetry,
+        telemetry: requestContext.telemetry,
         registry,
         ...(tools.length ? { env: () => new NodeExecutionEnv({ cwd: process.cwd() }) } : {}),
         settings: harnessSettings(runtime),
       },
-      context,
+      requestContext,
     );
+    let conversation: Conversation | undefined;
     try {
-      promptTelemetry(context, snapshot, text);
-      const conversation = await harness.root(context, {
+      promptTelemetry(requestContext, snapshot, text);
+      conversation = await harness.root(requestContext, {
         agent: {
           model: { provider: model.provider, modelId: model.id },
           thinkingLevel: settings.thinkingLevel,
         },
       });
-      const submission = await conversation.submit({ type: "input", content: text }, context);
-      const settled = await submission.wait(context);
-      return await settledAnswer(conversation, settled, model, context);
+      const root = conversation;
+      return await runSubmission(
+        harness,
+        root,
+        model,
+        requestContext,
+        () =>
+          root.submit(
+            {
+              type: "input",
+              ...(observe && requestId !== undefined ? { requestId } : {}),
+              content: text,
+            },
+            requestContext,
+          ),
+        {
+          ...(observe ? { observe } : {}),
+          ...(observe && requestId !== undefined ? { requestId } : {}),
+          toolsEnabled: tools.length > 0,
+        },
+      );
     } finally {
-      await harness.close(context);
+      const cleanupContext = withoutAbortSignal(requestContext);
+      if (conversation && signal?.aborted) {
+        await conversation.abort(cleanupContext).catch(() => {});
+      }
+      await harness.close(cleanupContext);
     }
   };
 }
@@ -383,7 +642,7 @@ export async function createSessionGenerator(
   }
 
   return {
-    async generate(turn, turnContext) {
+    async generate(turn, turnContext, observe) {
       if (closed) throw new Error("The session generator is closed.");
       const conversation = await conversationFor(turn.contextId);
       const storedPrompt = await turnPrompt(conversation, turn.messageId, prompts, turnContext);
@@ -396,34 +655,47 @@ export async function createSessionGenerator(
         ...(storedPrompt.environment === null ? {} : { environment: storedPrompt.environment }),
       };
       promptTelemetry(turnContext, snapshot, turn.text);
-      let submission: Submission | undefined;
-      if (turn.submissionId !== undefined) {
-        submission = await harness.submission(
-          persistedId(turn.submissionId, "Stored Pi submission ID") as SubmissionId,
-          turnContext,
-        );
-        if (!submission) throw new Error("The session submission is missing from Pi storage.");
-      } else {
-        let input: InputSubmissionDraft = {
-          type: "input",
-          requestId: turn.messageId,
-          content: turn.text,
-        };
-        if (turn.replyTaskId) {
-          if (!turn.replyMessageId) throw new Error("The session reply message ID is missing.");
-          input = {
-            ...input,
-            entry: {
-              kind: "cloud-colony.reply",
-              data: { replyToMessageId: turn.replyMessageId },
-            },
+      const storedSubmissionId =
+        turn.submissionId === undefined
+          ? undefined
+          : (persistedId(turn.submissionId, "Stored Pi submission ID") as SubmissionId);
+      return await runSubmission(
+        harness,
+        conversation,
+        model,
+        turnContext,
+        async () => {
+          if (storedSubmissionId !== undefined) {
+            const submission = await harness.submission(storedSubmissionId, turnContext);
+            if (!submission) throw new Error("The session submission is missing from Pi storage.");
+            return submission;
+          }
+          let input: InputSubmissionDraft = {
+            type: "input",
+            requestId: turn.messageId,
+            content: turn.text,
           };
-        }
-        submission = await conversation.submit(input, turnContext);
-        await repository.recordSubmission(turn.messageId, String(submission.id));
-      }
-      const settled = await submission.wait(turnContext);
-      return await settledAnswer(conversation, settled, model, turnContext);
+          if (turn.replyTaskId) {
+            if (!turn.replyMessageId) throw new Error("The session reply message ID is missing.");
+            input = {
+              ...input,
+              entry: {
+                kind: "cloud-colony.reply",
+                data: { replyToMessageId: turn.replyMessageId },
+              },
+            };
+          }
+          const submission = await conversation.submit(input, turnContext);
+          await repository.recordSubmission(turn.messageId, String(submission.id));
+          return submission;
+        },
+        {
+          ...(observe ? { observe } : {}),
+          ...(storedSubmissionId === undefined ? { requestId: turn.messageId } : {}),
+          ...(storedSubmissionId === undefined ? {} : { submissionId: storedSubmissionId }),
+          toolsEnabled: tools.length > 0,
+        },
+      );
     },
     async close() {
       if (!closing) {
