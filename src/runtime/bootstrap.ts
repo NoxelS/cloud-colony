@@ -16,6 +16,7 @@ import { readLiteLlmConfig } from "./litellm-config.js";
 import {
   createSessionGenerator,
   createTextGenerator,
+  type GenerateTextOptions,
   ModelRequestError,
   type SessionGenerator,
 } from "./llm/client.js";
@@ -28,7 +29,10 @@ import { LensOtlpTelemetry } from "./telemetry/lens-otlp.js";
 
 export interface MessageReplyDeps {
   /** The local model path. Every A2A message reaches it; a colonist never forwards one. */
-  readonly generate: (text: string, peerOrigin: string | undefined) => Promise<string>;
+  readonly generate: (
+    text: string,
+    options?: GenerateTextOptions & { readonly peerOrigin?: string },
+  ) => Promise<string>;
 }
 
 /**
@@ -37,8 +41,16 @@ export interface MessageReplyDeps {
  */
 export function createMessageReply(
   deps: MessageReplyDeps,
-): (request: TextRequest) => Promise<string> {
-  return async ({ text, peerOrigin }) => await deps.generate(text, peerOrigin);
+): (
+  request: TextRequest,
+  options?: Pick<GenerateTextOptions, "signal" | "observe">,
+) => Promise<string> {
+  return async (request, options) =>
+    await deps.generate(request.text, {
+      ...options,
+      ...(request.peerOrigin ? { peerOrigin: request.peerOrigin } : {}),
+      requestId: request.message.messageId,
+    });
 }
 
 export async function bootstrap(argv: string[]): Promise<void> {
@@ -59,6 +71,10 @@ export async function bootstrap(argv: string[]): Promise<void> {
   // Compose before anything listens: a bad capability must never serve a card advertising it.
   const composition = compose(config.capabilities, { env: process.env, config });
   const { baseUrl, apiKey } = readLiteLlmConfig(process.env);
+  // Discovery happens after compose: a config without `capabilities.peers` never looks at the
+  // gateway. The model info lookup below is the other boot-time request, and only `auto` limits
+  // make it.
+  const peers = peersCapability(composition);
   const endpoint = process.env.LENS_OTLP_ENDPOINT?.trim();
   const tracingKey = process.env.LITELLM_TRACING_KEY?.trim();
   if (Boolean(endpoint) !== Boolean(tracingKey))
@@ -72,10 +88,16 @@ export async function bootstrap(argv: string[]): Promise<void> {
           config.runtime.telemetry.exportTimeoutMs,
         )
       : undefined;
+  const agentSpanOptions = {
+    name: config.metadata.id,
+    attributes: {
+      "gen_ai.operation.name": "invoke_agent",
+      "gen_ai.agent.name": config.metadata.id,
+    },
+  };
 
   // Discovery and `auto` model limits are independent boot-time requests; run them together. A
   // discovery failure is already logged and omitted, so it never keeps the listener closed.
-  const peers = peersCapability(composition);
   const discovery: Promise<PeerTarget[]> = peers ? peers.discover() : Promise.resolve([]);
   const settings = resolveModelSettings(config.model, config.runtime, process.env);
   // A prompt failure keeps its existing priority over a model-limit warning, so the settings
@@ -151,46 +173,44 @@ export async function bootstrap(argv: string[]): Promise<void> {
           config.runtime,
           opened.storage,
           opened.repository,
-          BACKGROUND_CONTEXT,
+          telemetry ? withTelemetry(telemetry, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT,
         )
       : undefined;
   } catch (error) {
     await opened?.storage.close(BACKGROUND_CONTEXT).catch(() => {});
     throw error;
   }
+  const activeSessionGenerator = sessionGenerator;
   const sessions =
-    opened && sessionGenerator
-      ? createSessionService(opened.repository, sessionGenerator.generate)
+    opened && activeSessionGenerator
+      ? createSessionService(opened.repository, (turn, observe) =>
+          telemetry
+            ? telemetry.startSessionTurn(turn.taskId, agentSpanOptions, (span) =>
+                activeSessionGenerator.generate(
+                  turn,
+                  withTelemetry(span, BACKGROUND_CONTEXT),
+                  observe,
+                ),
+              )
+            : activeSessionGenerator.generate(turn, BACKGROUND_CONTEXT, observe),
+        )
       : undefined;
   // Harness.close owns the shared Pi storage and SQLite connection.
   const closeSessions = sessionGenerator ? () => sessionGenerator.close() : undefined;
-
   const reply = createMessageReply({
-    generate: async (text, peerOrigin) => {
+    generate: async (text, options) => {
       try {
         if (telemetry) {
-          return await telemetry.startSpan(
-            {
-              name: config.metadata.id,
-              attributes: {
-                "gen_ai.operation.name": "invoke_agent",
-                "gen_ai.agent.name": config.metadata.id,
-              },
-            },
-            (span) =>
-              generate({
-                text,
-                ...(peerOrigin ? { peerOrigin } : {}),
-                context: withTelemetry(span, BACKGROUND_CONTEXT),
-              }),
+          return await telemetry.startSpan(agentSpanOptions, (span) =>
+            generate({
+              text,
+              ...options,
+              context: withTelemetry(span, BACKGROUND_CONTEXT),
+            }),
           );
         }
-        return await generate({
-          text,
-          ...(peerOrigin ? { peerOrigin } : {}),
-          context: BACKGROUND_CONTEXT,
-        });
-      } catch (error) {
+        return await generate({ text, ...options, context: BACKGROUND_CONTEXT });
+      } catch (error: unknown) {
         // A limit failure already names the limit to raise; only an unexpected error is replaced.
         if (error instanceof ModelRequestError) throw error;
         throw new Error(
@@ -234,7 +254,7 @@ export async function bootstrap(argv: string[]): Promise<void> {
 
 /**
  * The composed peers capability when the config enabled it, otherwise undefined. compose() stays
- * free of network calls; discovery belongs to the caller, above.
+ * free of network calls; discovery belongs to the caller.
  */
 function peersCapability(composition: Composition): PeersCapability | undefined {
   const capability = composition.enabled.find(({ id }) => id === "peers")?.capability;

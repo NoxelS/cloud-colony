@@ -111,6 +111,24 @@ function reply(text: string): Response {
   });
 }
 
+function taskReplyWithArtifact(statusText: string, artifactText: string): Response {
+  return Response.json({
+    jsonrpc: "2.0",
+    id: 1,
+    result: {
+      task: {
+        id: "task-1",
+        contextId: "c",
+        status: {
+          state: "TASK_STATE_COMPLETED",
+          message: { parts: [{ text: statusText }] },
+        },
+        artifacts: [{ artifactId: "a", name: "result", parts: [{ text: artifactText }] }],
+      },
+    },
+  });
+}
+
 function configSource(peers: string): string {
   return `${base}capabilities:\n  peers:\n${peers}`;
 }
@@ -451,6 +469,31 @@ it("sends one direct endpoint message to its configured URL", async () => {
   expect(calls[0]?.headers.get("Authorization")).toBe(null);
 });
 
+it.each([
+  {
+    statusText: "From the task.",
+    artifactText: "From the task.",
+    expected: "From the task.",
+  },
+  {
+    statusText: "Status details.",
+    artifactText: "From an artifact.",
+    expected: "Status details.\nFrom an artifact.",
+  },
+  {
+    statusText: "From the task. ",
+    artifactText: "From the task.",
+    expected: "From the task.\nFrom the task.",
+  },
+])(
+  "combines peer status and artifact text when status is $statusText",
+  async ({ statusText, artifactText, expected }) => {
+    stubNetwork(() => taskReplyWithArtifact(statusText, artifactText));
+    const peers = composePeers(`    allow: "*"\n`);
+    expect(await peers.send(gatewayTarget, "Hello", { caller: "colonist-a" })).toBe(expected);
+  },
+);
+
 it("runs the model tool with a gateway target and logs the call", async () => {
   stubNetwork(() => reply("four"));
   const peers = composePeers(`    allow: "*"\n`);
@@ -703,7 +746,9 @@ function textParams(
   };
 }
 
-async function serve(replyFor: (text: string, peerOrigin: string | undefined) => Promise<string>) {
+async function serve(
+  replyFor: (text: string, options?: { readonly peerOrigin?: string }) => Promise<string>,
+) {
   const composition = compose(serverConfig.capabilities, { env, config: serverConfig });
   const server = await startA2aServer(
     () => buildAgentCard({ config: serverConfig, composition }),
@@ -737,8 +782,8 @@ it("rejects metadata.delegate with the migration error and never forwards", asyn
 
 it("answers a normal message locally and passes the immediate requester through", async () => {
   const seen: (string | undefined)[] = [];
-  const { server, origin } = await serve(async (_text, peerOrigin) => {
-    seen.push(peerOrigin);
+  const { server, origin } = await serve(async (_text, options) => {
+    seen.push(options?.peerOrigin);
     return "local answer";
   });
   try {

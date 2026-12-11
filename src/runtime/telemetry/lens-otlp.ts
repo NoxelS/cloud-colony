@@ -1,6 +1,7 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type {
   SpanAttributes,
+  SpanLink,
   SpanOptions,
   SpanStatus,
   TelemetryCarrier,
@@ -47,7 +48,7 @@ function keyValues(values: Record<string, string | number | boolean>): object[] 
   return Object.entries(values).map(([key, value]) => ({ key, value: anyValue(value) }));
 }
 
-export class LensOtlpTelemetry implements TelemetryContext {
+export class LensOtlpTelemetry implements TelemetrySpan {
   private readonly pending = new Set<Promise<void>>();
   private readonly extracted = new WeakMap<TelemetryContext, TelemetryCarrier>();
   readonly propagation: TelemetryPropagation = {
@@ -80,6 +81,13 @@ export class LensOtlpTelemetry implements TelemetryContext {
     private readonly serviceName: string,
     private readonly exportTimeoutMs = 10_000,
   ) {}
+  addLink(_link: SpanLink): void {}
+
+  addEvent(_name: string, _values?: SpanAttributes): void {}
+
+  setAttributes(_values: SpanAttributes): void {}
+
+  setStatus(_status: SpanStatus): void {}
 
   startSpan<T>(
     options: SpanOptions,
@@ -89,10 +97,26 @@ export class LensOtlpTelemetry implements TelemetryContext {
     return this.startSpanFrom(options, callback, linked && this.propagation.inject(linked));
   }
 
+  startSessionTurn<T>(
+    taskId: string,
+    options: SpanOptions,
+    callback: (span: TelemetrySpan) => T | Promise<T>,
+  ): Promise<T> {
+    const identity = createHash("sha256")
+      .update("cloud-colony.session-turn:")
+      .update(taskId)
+      .digest("hex");
+    return this.startSpanFrom(options, callback, undefined, {
+      traceId: identity.slice(0, 32),
+      spanId: identity.slice(32, 48),
+    });
+  }
+
   async startSpanFrom<T>(
     options: SpanOptions,
     callback: (span: TelemetrySpan) => T | Promise<T>,
     parent?: TelemetryCarrier,
+    identity?: TelemetryCarrier,
   ): Promise<T> {
     const values = attributes(options.attributes);
     const toolPhase = options.name === "pi.durable.phase" && values["task.name"] === "pi.tool";
@@ -100,8 +124,8 @@ export class LensOtlpTelemetry implements TelemetryContext {
     const internal =
       options.name === "pi.durable.submit" || (options.name === "pi.durable.phase" && !toolPhase);
     const record: SpanRecord = {
-      traceId: parent?.traceId ?? id(16),
-      spanId: id(8),
+      traceId: parent?.traceId ?? identity?.traceId ?? id(16),
+      spanId: identity?.spanId ?? id(8),
       ...(parent?.spanId && { parentSpanId: parent.spanId }),
       name: options.name,
       startedAt: Date.now(),
@@ -118,6 +142,7 @@ export class LensOtlpTelemetry implements TelemetryContext {
             traceId: record.traceId,
             spanId: record.spanId,
           },
+      options.name === "pi.durable.submit" && !parent,
     );
     try {
       return await callback(span);
@@ -129,7 +154,7 @@ export class LensOtlpTelemetry implements TelemetryContext {
       });
       throw error;
     } finally {
-      if (!internal || !parent) {
+      if ((!internal || !parent) && !span.adoptedLink) {
         record.endedAt = Date.now();
         this.finish(record);
       }
@@ -233,11 +258,17 @@ class LensSpan implements TelemetrySpan {
     return this.owner.propagation;
   }
 
+  private readonly topLevelSubmit: boolean;
+  adoptedLink = false;
+
   constructor(
     readonly record: SpanRecord,
     private readonly owner: LensOtlpTelemetry,
-    readonly carrier: TelemetryCarrier,
-  ) {}
+    public carrier: TelemetryCarrier,
+    topLevelSubmit = false,
+  ) {
+    this.topLevelSubmit = topLevelSubmit;
+  }
 
   startSpan<T>(
     options: SpanOptions,
@@ -246,7 +277,13 @@ class LensSpan implements TelemetrySpan {
     return this.owner.startSpanFrom(options, callback, this.carrier);
   }
 
-  addLink(): void {}
+  addLink(link: SpanLink): void {
+    if (!this.topLevelSubmit || this.adoptedLink) return;
+    const carrier = this.owner.propagation.inject(link.context);
+    if (!carrier) return;
+    this.carrier = carrier;
+    this.adoptedLink = true;
+  }
 
   addEvent(name: string, values: SpanAttributes = {}): void {
     this.record.events.push({ name, time: Date.now(), attributes: attributes(values) });

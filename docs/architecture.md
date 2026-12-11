@@ -107,9 +107,9 @@ to another service degrades visibly at the point of use.
 ## A2A surface
 
 - `GET /.well-known/agent-card.json` serves the card.
-- `POST /` accepts A2A JSON-RPC 1.0 (`A2A-Version: 1.0`) with `SendMessage`. Only plain-text parts
-  are accepted. Streaming, push notifications, and extended agent cards are rejected by the
-  executor and advertised as unsupported.
+- `POST /` accepts A2A JSON-RPC 1.0 (`A2A-Version: 1.0`) with `SendMessage` and
+  `SendStreamingMessage`. Only plain-text parts are accepted. The colonist card advertises
+  runtime-owned streaming support; push notifications and extended agent cards remain unsupported.
 - The card is byte-stable across runs and matches
   [`tests/contract/card.golden.json`](../tests/contract/card.golden.json). Its name is the title-cased
   `metadata.id`, its description is `metadata.description`, its version is `metadata.version` or the
@@ -121,11 +121,34 @@ to another service degrades visibly at the point of use.
   capability set are already fixed when the listener opens, so readiness needs no model check.
 - SIGTERM and SIGINT close the listener and drain active requests; the deployment allows 40 seconds.
 
-A request creates a fresh in-memory pi-durable conversation. The prompt is two ordered sections:
-`colony` (the image-owned base) first, then `operator` (the optional overlay). The incoming
-`SendMessage` text is submitted as the user message, and the model's text is returned. Nothing is
-persisted, so a request leaves no task history. Prompt telemetry records the rendered sections,
-the actual input, and the source plus SHA-256 digest; it never records prompt content in logs.
+A stateless request creates a fresh in-memory pi-durable conversation. The prompt is two ordered
+sections: `colony` (the image-owned base) first, then `operator` (the optional overlay). The
+incoming `SendMessage` text is submitted as the user message, and the model's text is returned.
+Without durable sessions, nothing is persisted and the request leaves no task history. Prompt
+telemetry records the rendered sections, the actual input, and the source plus SHA-256 digest; it
+never records prompt content in logs.
+
+### Streaming task lifecycle
+
+`SendStreamingMessage` is opt-in: clients use it only when requested and the AgentCard advertises
+`capabilities.streaming: true`. The stream begins with a Task snapshot, then carries status and
+artifact updates with that task's IDs. A successful task publishes its final artifact before the
+terminal `COMPLETED` status; a failed task ends as sanitized `FAILED` without a final artifact.
+Invalid input and invalid reply targets fail before task admission as JSON-RPC errors.
+
+Artifact updates are keyed by `artifactId`. `append: false` replaces that artifact's content;
+`append: true` appends the update's parts to it. Progress chunks use `lastChunk: false`; a successful
+settled answer ends with its canonical text marked `lastChunk: true`. Preview text can be revised,
+so clients must apply replacement/append semantics and must not treat a preview as the final answer.
+When tools are enabled, intermediate assistant text stays private until settlement; only the fixed
+`Running a tool.` / `Tool finished.` lifecycle messages are exposed. Tool names, arguments, paths,
+outputs, diagnostics, and model reasoning are never sent as progress.
+
+Transient stateless tasks live only while observed; when the last stream disconnects,
+their private execution is stopped. Durable session work continues without an HTTP observer and can
+be reattached with `SubscribeToTask`; a new subscriber receives the current task snapshot and live
+updates, not a replay of earlier progress. A durable worker failure is sanitized for subscribers
+and follows the existing recovery/quarantine path.
 
 ## The boundary with a cluster
 

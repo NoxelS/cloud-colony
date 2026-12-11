@@ -114,7 +114,7 @@ it("rejects a contributed capability flag the runtime does not implement", () =>
     new Map([[testCapabilityId, entry]]),
   );
   expect(() => buildAgentCard({ config, composition: contributed })).toThrow(
-    /capability 'test-contributor' contributes streaming, which this runtime does not implement/u,
+    /capability 'test-contributor' contributes streaming, which is runtime-owned/u,
   );
 });
 

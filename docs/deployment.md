@@ -135,14 +135,22 @@ Consequences:
   that entry, not from the colonist.
 - **Generate the entry from the served card at deploy time.** Fetch
   `/.well-known/agent-card.json` and copy its fields into `agent_card_params`; set the top-level
-  `url` to the in-cluster origin and keep `protocolVersion` at `"1.0"`. Do not hand-maintain the
-  rest.
+  `url` to the in-cluster origin and keep `protocolVersion` at `"1.0"`. Keep the proxy's streaming
+  flag at `false` as a compatibility override until that deployed path is verified live.
 - **Regenerate when the card changes** — config edit, capability change, or image upgrade. The
   reference values are the committed golden card,
   [`tests/contract/card.golden.json`](../tests/contract/card.golden.json).
 - The proxy rewrites the URL it serves, so a stale entry advertises a stale card even though the
   colonist itself is correct. This duplication is a LiteLLM 1.110.x limitation; drop it when an
   upgrade fetches the upstream card.
+
+The colonist's own card advertises `capabilities.streaming: true`; the `false` value below is
+deliberately a proxy-registration override, not the colonist's capability. LiteLLM v1.110.0 source
+dispatches `SendStreamingMessage` through its `message/stream` compatibility path and wraps upstream
+output in SSE ([`a2a_endpoints.py`](https://github.com/BerriAI/litellm/blob/v1.110.0/litellm/proxy/agent_endpoints/a2a_endpoints.py)).
+That is static source inspection, not proof that a deployed proxy or ingress forwards events without
+buffering. **The proxy/ingress path is not verified live**; keep the override until an authorized
+end-to-end probe confirms progress and artifact frames arrive before terminal completion.
 
 The entry shape:
 
@@ -157,6 +165,7 @@ agents:
       protocolVersion: "1.0"
       version: "0.0.0"
       capabilities:
+        # Compatibility override: do not advertise streaming until the deployed path is verified live.
         streaming: false
       defaultInputModes: [text/plain]
       defaultOutputModes: [text/plain]
