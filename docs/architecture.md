@@ -65,12 +65,14 @@ The order is deliberate: nothing listens until the process knows what it can do.
    `GET /model/info`; a missing cap stops boot, a missing reasoning flag turns thinking off with one
    warning. If tracing is configured, both `LENS_OTLP_ENDPOINT` and `LITELLM_TRACING_KEY` must be
    set.
-6. **Discover peers.** Only when `capabilities.peers` is enabled: fetch every allowlisted peer's
-   card through the LiteLLM gateway, concurrently, against one shared
-   `capabilities.peers.discoveryTimeoutMs` deadline (five seconds by default). A peer that
-   does not answer is logged and omitted. This happens before the listener opens so the served card
-   already names the reachable peers.
-7. **Serve.** Build the card (a card defect throws before the socket binds), bind `0.0.0.0` on
+6. **Discover peers.** Only when `capabilities.peers` is enabled: read the LiteLLM agent registry
+   (`GET /v1/agents`) and every allowed explicit endpoint's card concurrently, against one shared
+   `capabilities.peers.discoveryTimeoutMs` deadline (five seconds by default). A peer that does
+   not answer, an invalid or ambiguous name, and a registry error are logged and omitted. Discovery
+   runs while `auto` model limits resolve, both before the base prompt is built.
+7. **Build the tools.** Configured Pi tools plus `speak_to_colonist` when discovery found at least
+   one peer. With no peer, the tool and the `## Colony peers` prompt section are omitted.
+8. **Serve.** Build the card (a card defect throws before the socket binds), bind `0.0.0.0` on
    `server.port`, and register `GET /.well-known/agent-card.json`, `POST /`, `GET /healthz`, and
    `GET /readyz`. Start the prompt refresh timer after the listener opens.
 
@@ -91,8 +93,8 @@ These conditions fail the process:
 
 Two failures are deliberately not fatal:
 - **Peer discovery.** Peers are external processes; if a peer's downtime killed its callers, one
-  failure would cascade. The peer is logged and left out of the card. Absence is visible in the
-  card, which is the failure signal.
+  failure would cascade. The peer is logged and left out of the prompt directory and the tool set.
+  Absence is visible in the prompt and in the boot log.
 - **A model request.** LiteLLM rejecting a request returns one A2A error to that caller. The
   process stays up and serves the next request.
 - **A prompt refresh.** A positive `prompt.refreshSeconds` re-reads the overlay after boot. A failed
@@ -132,8 +134,7 @@ never records prompt content in logs.
 `capabilities.streaming: true`. The stream begins with a Task snapshot, then carries status and
 artifact updates with that task's IDs. A successful task publishes its final artifact before the
 terminal `COMPLETED` status; a failed task ends as sanitized `FAILED` without a final artifact.
-Invalid input, invalid reply targets, and invalid or disallowed peer delegation fail before task
-admission as JSON-RPC errors.
+Invalid input and invalid reply targets fail before task admission as JSON-RPC errors.
 
 Artifact updates are keyed by `artifactId`. `append: false` replaces that artifact's content;
 `append: true` appends the update's parts to it. Progress chunks use `lastChunk: false`; a successful
@@ -143,7 +144,7 @@ When tools are enabled, intermediate assistant text stays private until settleme
 `Running a tool.` / `Tool finished.` lifecycle messages are exposed. Tool names, arguments, paths,
 outputs, diagnostics, and model reasoning are never sent as progress.
 
-Transient stateless and delegated tasks live only while observed; when the last stream disconnects,
+Transient stateless tasks live only while observed; when the last stream disconnects,
 their private execution is stopped. Durable session work continues without an HTTP observer and can
 be reattached with `SubscribeToTask`; a new subscriber receives the current task snapshot and live
 updates, not a replay of earlier progress. A durable worker failure is sanitized for subscribers

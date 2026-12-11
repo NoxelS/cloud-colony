@@ -20,12 +20,13 @@ Every relative link here is checked by `pnpm check:docs`.
 - [0002: a config file in a ConfigMap instead of a CRD](adr/0002-config-file.md)
 - [0003: a static capability contract instead of dynamic plugin loading](adr/0003-static-capabilities.md)
 - [0004: the agent card is derived from config](adr/0004-card-from-config.md)
-- [0005: peers are reached only through LiteLLM](adr/0005-peers-through-litellm.md)
+- [0005: peers are reached only through LiteLLM](adr/0005-peers-through-litellm.md) (superseded by 0011)
 - [0006: secrets reach the process only through the environment](adr/0006-secrets-via-env.md)
 - [0007: egress is derived from capability manifests](adr/0007-egress-from-manifests.md)
 - [0008: model identity lives in config](adr/0008-model-identity.md)
 - [0009: the system prompt is an image-owned base plus an operator overlay](adr/0009-prompt-layers.md)
 - [0010: colonists run in an OpenShell sandbox with brokered credentials](adr/0010-openshell-sandbox.md)
+- [0011: peers are discovered in code and called through a model tool](adr/0011-peer-discovery-and-model-tool.md)
 
 ## Conventions
 

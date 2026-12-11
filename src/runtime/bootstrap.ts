@@ -1,4 +1,3 @@
-import { RequestMalformedError } from "@a2a-js/sdk/errors";
 import { BACKGROUND_CONTEXT, withTelemetry } from "@earendil-works/chord/context";
 import { buildAgentCard } from "./a2a/card.js";
 import { createTextMessageHandler, type TextRequest } from "./a2a/executor.js";
@@ -6,13 +5,11 @@ import { startA2aServer } from "./a2a/server.js";
 import { type Composition, compose } from "./capabilities/compose.js";
 import { capabilityManifest } from "./capabilities/contract.js";
 import {
-  assertAllowedPeer,
-  delegateFrom,
-  delegateSkills,
-  delegateText,
   isPeersCapability,
   type PeersCapability,
+  type PeerTarget,
 } from "./capabilities/peers/directory.js";
+import { createSpeakToColonistTool } from "./capabilities/peers/tool.js";
 import { isToolsCapability } from "./capabilities/tools/index.js";
 import { configSourceLabel, loadConfigSource, resolveConfigSource } from "./config/load.js";
 import { readLiteLlmConfig } from "./litellm-config.js";
@@ -31,42 +28,29 @@ import { createSessionService } from "./sessions/service.js";
 import { LensOtlpTelemetry } from "./telemetry/lens-otlp.js";
 
 export interface MessageReplyDeps {
-  readonly peers: PeersCapability | undefined;
-  /** The local model path, used when the message names no peer. */
-  readonly generate: (text: string, options?: GenerateTextOptions) => Promise<string>;
+  /** The local model path. Every A2A message reaches it; a colonist never forwards one. */
+  readonly generate: (
+    text: string,
+    options?: GenerateTextOptions & { readonly peerOrigin?: string },
+  ) => Promise<string>;
 }
 
-export function validateDelegate(
-  request: TextRequest,
-  peers: PeersCapability | undefined,
-): string | undefined {
-  const delegate = delegateFrom(request.metadata, request.message.metadata);
-  if (delegate.kind === "invalid") throw new RequestMalformedError(delegate.reason);
-  if (delegate.kind !== "peer") return undefined;
-  if (!peers) {
-    throw new RequestMalformedError(
-      "Delegation needs capabilities.peers, which this config does not enable.",
-    );
-  }
-  assertAllowedPeer(peers, delegate.peer);
-  return delegate.peer;
-}
-
+/**
+ * The reply the colonist gives a `SendMessage`: always the local model's text, with the immediate
+ * requester passed through so the peer tool can refuse to call it back.
+ */
 export function createMessageReply(
   deps: MessageReplyDeps,
 ): (
   request: TextRequest,
   options?: Pick<GenerateTextOptions, "signal" | "observe">,
 ) => Promise<string> {
-  return async (request, options) => {
-    const peers = deps.peers;
-    const peer = validateDelegate(request, peers);
-    if (peer && peers) return await delegateText(peers, peer, request.text);
-    return await deps.generate(request.text, {
+  return async (request, options) =>
+    await deps.generate(request.text, {
       ...options,
+      ...(request.peerOrigin ? { peerOrigin: request.peerOrigin } : {}),
       requestId: request.message.messageId,
     });
-  };
 }
 
 export async function bootstrap(argv: string[]): Promise<void> {
@@ -112,18 +96,33 @@ export async function bootstrap(argv: string[]): Promise<void> {
     },
   };
 
-  // The base prompt names only what the composition enabled, so it is built after compose. The
+  // Discovery and `auto` model limits are independent boot-time requests; run them together. A
+  // discovery failure is already logged and omitted, so it never keeps the listener closed.
+  const discovery: Promise<PeerTarget[]> = peers ? peers.discover() : Promise.resolve([]);
+  const settings = resolveModelSettings(config.model, config.runtime, process.env);
+  // A prompt failure keeps its existing priority over a model-limit warning, so the settings
+  // rejection is observed without awaiting it yet.
+  settings.catch(() => undefined);
+  const directory = await discovery;
+
+  // The base prompt names only what the composition enabled and what discovery resolved. The
   // optional overlay is loaded before anything listens: an unreadable prompt must not serve a card.
   const tools = composition.enabled.find(({ id }) => id === "tools")?.capability;
   const selectedTools = tools && isToolsCapability(tools) ? tools.tools : [];
+  const peerTool =
+    peers && directory.length > 0
+      ? createSpeakToColonistTool({ peers, directory, caller: config.metadata.id })
+      : undefined;
+  const agentTools = peerTool ? [...selectedTools, peerTool] : selectedTools;
   const basePrompt = buildColonyPrompt({
     id: config.metadata.id,
     description: config.metadata.description,
-    tools: selectedTools.map(({ name }) => name),
+    tools: agentTools.map(({ name }) => name),
     capabilities: composition.enabled.map(({ id }) => ({
       id,
       description: capabilityManifest(id).description,
     })),
+    peers: directory,
   });
   const promptSource = config.prompt
     ? createPromptSource({
@@ -137,9 +136,7 @@ export async function bootstrap(argv: string[]): Promise<void> {
   });
   await prompts.load();
 
-  // Resolved after the prompt load so a broken prompt keeps its existing failure priority. Only an
-  // `auto` limit reaches GET /model/info; a warning means thinking fell back to off.
-  const modelSettings = await resolveModelSettings(config.model, config.runtime, process.env);
+  const modelSettings = await settings;
   if (modelSettings.warning) console.warn(modelSettings.warning);
 
   const { model, models } = createLiteLlmModel(
@@ -153,13 +150,11 @@ export async function bootstrap(argv: string[]): Promise<void> {
     models,
     model,
     prompts,
-    selectedTools,
+    agentTools,
     modelSettings,
     config.runtime,
   );
 
-  // Discovery runs before database ownership is established or the listener opens.
-  const served = await withPeerSkills(composition, peers);
   // Durable sessions open before the listener: a bad database path must not serve a card, and
   // recovery has to be scheduled before the first request arrives. Omitted config stays stateless.
   // Node's experimental SQLite warning breaks the stateless CLI contract unless this module is lazy-loaded.
@@ -173,7 +168,7 @@ export async function bootstrap(argv: string[]): Promise<void> {
           models,
           model,
           prompts,
-          selectedTools,
+          agentTools,
           modelSettings,
           config.runtime,
           opened.storage,
@@ -203,7 +198,6 @@ export async function bootstrap(argv: string[]): Promise<void> {
   // Harness.close owns the shared Pi storage and SQLite connection.
   const closeSessions = sessionGenerator ? () => sessionGenerator.close() : undefined;
   const reply = createMessageReply({
-    peers,
     generate: async (text, options) => {
       try {
         if (telemetry) {
@@ -233,12 +227,12 @@ export async function bootstrap(argv: string[]): Promise<void> {
     await closeSessions?.().catch(() => {});
     throw error;
   }
-  const validateStreamingRequest = (request: TextRequest): void => {
-    validateDelegate(request, peers);
-  };
   await startA2aServer(
-    () => buildAgentCard({ config, composition: served }),
-    (card) => createTextMessageHandler(card, reply, sessions, validateStreamingRequest),
+    () => buildAgentCard({ config, composition }),
+    (card) =>
+      sessions
+        ? createTextMessageHandler(card, reply, sessions)
+        : createTextMessageHandler(card, reply),
     {
       port: config.server.port,
       ...(config.server.baseUrl ? { baseUrl: config.server.baseUrl } : {}),
@@ -260,29 +254,9 @@ export async function bootstrap(argv: string[]): Promise<void> {
 
 /**
  * The composed peers capability when the config enabled it, otherwise undefined. compose() stays
- * free of network calls; discovery belongs to the caller, below.
+ * free of network calls; discovery belongs to the caller.
  */
 function peersCapability(composition: Composition): PeersCapability | undefined {
   const capability = composition.enabled.find(({ id }) => id === "peers")?.capability;
   return capability && isPeersCapability(capability) ? capability : undefined;
-}
-
-/**
- * Discover the allowed peers and append one delegate skill per reachable peer. The composition is
- * spread rather than mutated, so `buildAgentCard` stays the single card builder and its duplicate
- * id guards still run. Exported so a test serves the card through this path, not a copy of it.
- */
-export async function withPeerSkills(
-  composition: Composition,
-  peers: PeersCapability | undefined,
-): Promise<Composition> {
-  if (!peers) return composition;
-  const discovered = await peers.discover();
-  return {
-    ...composition,
-    cardContributions: [
-      ...composition.cardContributions,
-      { id: "peers", skills: delegateSkills(discovered) },
-    ],
-  };
 }

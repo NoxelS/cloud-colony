@@ -11,6 +11,7 @@ import {
   OPERATOR_SECTION,
   promptDigest,
   promptExtension,
+  withPeerCallerNote,
 } from "../src/runtime/llm/prompt.js";
 import {
   createPromptSource,
@@ -53,6 +54,16 @@ it("says so when no optional capability is enabled", () => {
 it("composes the overlay after the base", () => {
   expect(composePrompt({ base: "base", operator: "operator" })).toBe("base\n\noperator");
   expect(composePrompt({ base: "base" })).toBe("base");
+});
+
+it("adds a per-turn caller note only when peers are available", () => {
+  const snapshot = createPromptSnapshot("base", undefined);
+  expect(withPeerCallerNote(snapshot, "colonist-b", false)).toBe(snapshot);
+  expect(withPeerCallerNote(snapshot, undefined, true)).toBe(snapshot);
+  const noted = withPeerCallerNote(snapshot, "colonist-b", true);
+  expect(noted.base).toContain("This request came from colonist `colonist-b`.");
+  expect(noted.base).toContain("do not call `colonist-b` back");
+  expect(noted.digest).toBe(promptDigest(noted.base));
 });
 
 it("hashes the rendered prompt and records its source", () => {

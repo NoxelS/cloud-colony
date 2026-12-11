@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   type Capability,
   type CapabilityContributions,
@@ -51,6 +52,9 @@ export function compose(
   const cardContributions: CapabilityContributions[] = [];
   const requiredSecrets: string[] = [];
   const requiredEgress: CapabilityEgress[] = [];
+  // Only the id is read, and only so peer discovery can leave this colonist out. It is not
+  // validated here: the config schema already parsed it.
+  const colonistId = colonistIdOf(ctx.config);
 
   for (const id of capabilityIds) {
     const block = capabilities?.[id];
@@ -64,6 +68,7 @@ export function compose(
 
     const capability = factory({
       env: ctx.env,
+      ...(colonistId ? { colonistId } : {}),
       config: { colonist: ctx.config, capability: config },
     });
     enabled.push({ id, capability });
@@ -83,7 +88,11 @@ export function compose(
 
     enabled.push({
       id,
-      capability: factory({ env: ctx.env, config: { colonist: ctx.config, capability: {} } }),
+      capability: factory({
+        env: ctx.env,
+        ...(colonistId ? { colonistId } : {}),
+        config: { colonist: ctx.config, capability: {} },
+      }),
     });
     if (manifest.contributes) cardContributions.push({ ...manifest.contributes, id });
     requiredSecrets.push(...(manifest.secrets ?? []));
@@ -91,6 +100,12 @@ export function compose(
   }
 
   return { enabled, cardContributions, requiredSecrets, requiredEgress };
+}
+
+/** Read `metadata.id` from an already validated config without naming the config type here. */
+function colonistIdOf(config: unknown): string | undefined {
+  const parsed = z.object({ metadata: z.object({ id: z.string().min(1) }) }).safeParse(config);
+  return parsed.success ? parsed.data.metadata.id : undefined;
 }
 
 /**

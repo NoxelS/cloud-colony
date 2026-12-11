@@ -90,7 +90,9 @@ it("composes peers without reaching the network", () => {
   expect(composition.requiredSecrets).toEqual(["LITELLM_API_KEY"]);
   // The LiteLLM gateway is baseline egress, so the default peer path adds no destination.
   expect(composition.requiredEgress).toEqual([]);
-  expect(composition.cardContributions.map(({ id }) => id)).toEqual(["peers"]);
+  // Peers add a model tool, not a card contribution.
+  expect(composition.cardContributions).toEqual([]);
+  expect(composition.enabled.map(({ id }) => id)).toEqual(["peers"]);
 });
 
 it("names the gateway egress a peers override adds", () => {
@@ -138,7 +140,7 @@ it("validates a capability block against its own schema", () => {
 
 it("requires peers to name a peer before the config is valid", () => {
   expect(() => parse(`${base}capabilities:\n  peers: {}\n`)).toThrow(
-    /capabilities\.peers\.allow: is required/u,
+    /capabilities\.peers\.allow: must be "\*" or a non-empty, duplicate-free list of peer names/u,
   );
   expect(() => parse(`${base}capabilities:\n  peers:\n    allow: []\n`)).toThrow(
     /capabilities\.peers\.allow: must name at least one peer\./u,
@@ -146,9 +148,12 @@ it("requires peers to name a peer before the config is valid", () => {
   const named = parse(`${base}capabilities:\n  peers:\n    allow: [researcher]\n`);
   expect(named.capabilities?.peers).toEqual({
     allow: ["researcher"],
+    discovery: { litellm: true, endpoints: [] },
     discoveryTimeoutMs: 5_000,
     requestTimeoutMs: 600_000,
   });
+  const wildcard = parse(`${base}capabilities:\n  peers:\n    allow: "*"\n`);
+  expect(wildcard.capabilities?.peers).toMatchObject({ allow: "*" });
 });
 
 it("rejects a peer name that is not a path segment", () => {
@@ -163,6 +168,30 @@ it("requires peers gatewayBaseUrl to be an origin", () => {
       `${base}capabilities:\n  peers:\n    allow: [hello-world]\n    gatewayBaseUrl: http://gw.test/v1\n`,
     ),
   ).toThrow(/capabilities\.peers\.gatewayBaseUrl: must be an HTTP or HTTPS origin/u);
+});
+
+it("explains the egress and bearer variable name a direct peer adds", () => {
+  const source = `${base}capabilities:
+  peers:
+    allow: "*"
+    discovery:
+      litellm: false
+      endpoints:
+        - name: metrics
+          url: http://metrics.test:8080/
+          auth:
+            bearerEnv: METRICS_TOKEN
+`;
+  const secret = "metrics-secret-do-not-print";
+  const result = runCli(["config", "explain", write("peers.yaml", source)], {
+    LITELLM_BASE_URL: "http://gateway.test:4000/v1",
+    LITELLM_API_KEY: "key",
+    METRICS_TOKEN: secret,
+  });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain("Required egress: metrics.test:8080");
+  expect(result.stdout).toContain('"bearerEnv": "METRICS_TOKEN"');
+  expect(result.stdout).not.toContain(secret);
 });
 
 it("rejects an invalid COLONIST_BASE_URL wherever the config is read", () => {

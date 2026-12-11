@@ -33,7 +33,12 @@ runtime:
 #   file: prompts/roleplay.md
 # capabilities:
 #   peers:
-#     allow: [researcher]
+#     allow: "*"
+#     discovery:
+#       litellm: true
+#       endpoints:
+#         - name: researcher
+#           url: http://researcher-colonist.cloud-colony.svc.cluster.local:8080/
 ```
 
 ## Fields
@@ -264,12 +269,12 @@ not scheduler ownership. For Kubernetes activation and CLI `--resume`/`/reply` u
 Optional. Absence or an empty object means text generation only. Each key enables one capability;
 a capability's block is validated by that capability's own strict schema.
 
-| Capability | Block                              | Status in this image                                                  |
-| ---------- | ---------------------------------- | --------------------------------------------------------------------- |
-| `peers`    | `allow`, `gatewayBaseUrl`          | Implemented. Delegates a message to another colonist through LiteLLM. |
-| `memory`   | must be `{}`                       | Declared, not implemented. Enabling it fails at boot.                 |
-| `tools`    | `allow: [read, write, edit, bash]` | Enables the listed Pi tools.                                          |
-| `mcp`      | must be `{}`                       | Declared, not implemented. Enabling it fails at boot.                 |
+| Capability | Block                                  | Status in this image                                                                |
+| ---------- | -------------------------------------- | ----------------------------------------------------------------------------------- |
+| `peers`    | `allow`, `discovery`, `gatewayBaseUrl` | Implemented. Adds the `speak_to_colonist` model tool and the peer prompt directory. |
+| `memory`   | must be `{}`                           | Declared, not implemented. Enabling it fails at boot.                               |
+| `tools`    | `allow: [read, write, edit, bash]`     | Enables the listed Pi tools.                                                        |
+| `mcp`      | must be `{}`                           | Declared, not implemented. Enabling it fails at boot.                               |
 
 An unknown key under `capabilities` is rejected with the list of valid ids. The two unimplemented
 ids exist so the vocabulary is settled and an operator gets a precise error instead of a parse
@@ -282,24 +287,66 @@ error; they are not silently ignored. `config check` validates shape only, so a 
 ```yaml
 capabilities:
   peers:
-    allow: [researcher]
-    # gatewayBaseUrl: http://litellm.litellm.svc.cluster.local:4000
+    allow: "*" # or [researcher, cloudflare-ops]
+    discovery:
+      litellm: true # default true
+      endpoints:
+        - name: researcher
+          url: http://researcher-colonist.cloud-colony.svc.cluster.local:8080/
+          # auth: none              # default: no authorization header
+        - name: cloudflare-ops
+          url: https://litellm.example.com/a2a/cloudflare-ops
+          auth: litellm # only valid when the URL origin is the gateway
+        - name: metrics
+          url: http://metrics.cloud-colony.svc.cluster.local:8080/
+          auth:
+            bearerEnv: METRICS_TOKEN
+    gatewayBaseUrl: http://litellm.litellm.svc.cluster.local:4000
+    discoveryTimeoutMs: 5000
+    requestTimeoutMs: 600000
 ```
 
-| Field                | Required | Rules                                                                                                                                                      |
-| -------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `allow`              | yes      | At least one peer. Each name uses lowercase letters, digits, and hyphens, and may not repeat. It becomes a URL path segment at the gateway and a skill id. |
-| `gatewayBaseUrl`     | no       | HTTP(S) origin. Defaults to the origin of `LITELLM_BASE_URL` with its path dropped.                                                                        |
-| `discoveryTimeoutMs` | no       | Shared budget for fetching every allowed peer's card at boot. Defaults to `5000`.                                                                          |
-| `requestTimeoutMs`   | no       | Budget for one delegated message. A peer runs its own model request, so it defaults to `600000`.                                                           |
+Enabling peers adds one model tool, `speak_to_colonist`, and a `## Colony peers` section to the
+base prompt when at least one peer is discovered. The model may ask a peer a question or hand it a
+self-contained subtask and use the answer in its own reply. The peer receives only the message the
+model supplies; it does not see the conversation. The tool runs once per call, is never retried,
+and a failure comes back as a tool error the model can read.
 
-Enabling peers declares the secret `LITELLM_API_KEY` (already required by the runtime) and adds no
-egress beyond LiteLLM unless `gatewayBaseUrl` names another origin. At boot the colonist fetches
-each allowed peer's card through the gateway; each reachable peer contributes one
-`delegate-<peer>` skill. A `SendMessage` with `params.metadata.delegate: <peer>` (or the older
-`message.metadata.delegate`) is forwarded once through the gateway and the peer's text is returned.
-A name outside the allow list, or an unreachable peer, returns one A2A error. A config without
-`capabilities.peers` never contacts the gateway for discovery.
+| Field                 | Required | Rules                                                                                                                                                               |
+| --------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `allow`               | yes      | `"*"` or a non-empty, duplicate-free list of peer names. Each name uses lowercase letters, digits, and hyphens. Applied before discovery and on every send.         |
+| `discovery.litellm`   | no       | Read the LiteLLM agent registry (`GET /v1/agents`). Defaults to `true`. `false` disables registry discovery; explicit endpoints still work.                         |
+| `discovery.endpoints` | no       | Direct A2A endpoints. Each `url` is the JSON-RPC endpoint; its card is fetched at `<url>/.well-known/agent-card.json`. Names must be unique.                        |
+| `endpoints[].auth`    | no       | `none` (default), `litellm`, or `{ bearerEnv: NAME }`. `litellm` is valid only when the URL origin is the gateway origin; `bearerEnv` fails composition when unset. |
+| `gatewayBaseUrl`      | no       | HTTP(S) origin. Defaults to the origin of `LITELLM_BASE_URL` with its path dropped.                                                                                 |
+| `discoveryTimeoutMs`  | no       | Shared budget for registry discovery and every allowed endpoint card at boot. Defaults to `5000`.                                                                   |
+| `requestTimeoutMs`    | no       | Budget for one peer call, combined with the tool invocation's abort signal. Defaults to `600000`.                                                                   |
+
+Name resolution happens in code: the model supplies a peer name, never a URL. The colonist
+excludes its own `metadata.id`. A registry peer and an explicit endpoint with the same name are
+ambiguous: the name is logged and omitted.
+
+Only reachable peers appear in the prompt. Discovery is best-effort and boot-time only: a failed
+registry request, a 403, an unreachable or invalid card, an empty granted set, or an ambiguous name
+logs one warning and leaves that peer out; the listener still opens. A non-admin LiteLLM key
+receives only the agents granted to it, so an empty registry usually means a missing grant, not an
+empty colony.
+
+The registry and `auth: litellm` endpoints reuse `LITELLM_API_KEY` and must share the gateway
+origin. `auth: none` sends no authorization header and relies on the network boundary, as the
+colonist's own listener does. `auth: { bearerEnv: NAME }` reads the named environment variable;
+`config explain` prints the variable name, never its value. A direct endpoint's token never goes to
+the gateway, and the LiteLLM key never goes to a direct endpoint.
+
+Each outbound call carries `{"cloud-colony/peer-origin": "<this-colonist>"}`. A turn that arrived
+from a peer may call other peers but not the one that asked; the refusal happens before any HTTP
+request. This permits `A -> B -> C` and `C -> A`, but not `C -> B`. Longer cycles are accepted for
+now; the request timeout bounds each call and every call is logged with caller, target, duration,
+and outcome.
+
+`metadata.delegate` was removed. A caller that still sets `params.metadata.delegate` or
+`message.metadata.delegate` receives a `RequestMalformedError` explaining that the colonist's model
+now decides whether to consult a peer. Send a normal A2A message instead.
 
 ## Environment interpolation
 

@@ -303,6 +303,29 @@ example `toFQDNs.matchName: cloud.langfuse.com` on 443, or endpoint labels for a
 Langfuse. Never broaden the policy to `toEntities: world`; `pnpm colonist config explain` prints the
 destination as `host:port`.
 
+The LiteLLM registry and `auth: litellm` endpoints use the gateway rule and add no egress. A
+`capabilities.peers.discovery.endpoints` entry is a direct A2A call, so each allowed endpoint adds
+its own `host:port`; `pnpm colonist config explain` prints them. Add one narrow egress rule per
+endpoint, and make the peer's own policy allow ingress from this colonist's instance label:
+
+```yaml
+# egress: allow this colonist to call a direct peer endpoint on 8080
+- toEndpoints:
+    - matchLabels:
+        k8s:io.kubernetes.pod.namespace: cloud-colony
+        k8s:app.kubernetes.io/name: colonist
+        k8s:app.kubernetes.io/instance: researcher
+  toPorts:
+    - ports:
+        - port: "8080"
+          protocol: TCP
+```
+
+`auth: none` sends no authorization header and relies on that network boundary. Prefer
+`auth: { bearerEnv: NAME }` when the peer must authenticate the caller; the token stays in the
+caller's Secret, `config explain` prints only the variable name, and it is sent only to that
+endpoint. The LiteLLM key is never sent to a direct endpoint.
+
 ## Running more than one colonist
 
 The base ships one colonist instance: every resource is named `colonist` (rendered

@@ -16,6 +16,7 @@ interface Row {
   answer_message_id: string;
   reply_task_id: string | null;
   reply_message_id: string | null;
+  peer_origin: string | null;
   submission_id: string | null;
   outcome: string | null;
   updated_at: string;
@@ -51,12 +52,18 @@ export async function openSqliteSessions(path: string): Promise<{
         answer_message_id TEXT NOT NULL UNIQUE,
         reply_task_id TEXT REFERENCES colony_turns(task_id),
         reply_message_id TEXT,
+        peer_origin TEXT,
         submission_id TEXT UNIQUE,
         outcome TEXT,
         updated_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS colony_turns_pending ON colony_turns(context_id, sequence) WHERE outcome IS NULL;
     `);
+    // An older database predates peer attribution: add the column instead of refusing to boot.
+    const columns = await db.all<{ name: string }>("PRAGMA table_info(colony_turns)");
+    if (!columns.some(({ name }) => name === "peer_origin")) {
+      await db.exec("ALTER TABLE colony_turns ADD COLUMN peer_origin TEXT");
+    }
     const repository: SessionRepository = {
       async admit(input) {
         return await db.transaction(async (tx) => {
@@ -68,7 +75,8 @@ export async function openSqliteSessions(path: string): Promise<{
             if (
               existing.text !== input.text ||
               (input.contextId !== undefined && existing.context_id !== input.contextId) ||
-              existing.reply_task_id !== (input.replyTaskId ?? null)
+              existing.reply_task_id !== (input.replyTaskId ?? null) ||
+              existing.peer_origin !== (input.peerOrigin ?? null)
             ) {
               throw new RequestMalformedError("messageId was already used for a different turn.");
             }
@@ -95,7 +103,7 @@ export async function openSqliteSessions(path: string): Promise<{
           const answerMessageId = randomUUID();
           const updatedAt = new Date().toISOString();
           await tx.run(
-            "INSERT INTO colony_turns(message_id,text,context_id,task_id,answer_message_id,reply_task_id,reply_message_id,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO colony_turns(message_id,text,context_id,task_id,answer_message_id,reply_task_id,reply_message_id,peer_origin,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
             input.messageId,
             input.text,
             contextId,
@@ -103,6 +111,7 @@ export async function openSqliteSessions(path: string): Promise<{
             answerMessageId,
             input.replyTaskId ?? null,
             target?.answer_message_id ?? null,
+            input.peerOrigin ?? null,
             updatedAt,
           );
           const inserted = await tx.get<Row>(
@@ -181,6 +190,7 @@ function asTurn(row: Row): Turn {
     answerMessageId: row.answer_message_id,
     ...(row.reply_task_id ? { replyTaskId: row.reply_task_id } : {}),
     ...(row.reply_message_id ? { replyMessageId: row.reply_message_id } : {}),
+    ...(row.peer_origin ? { peerOrigin: row.peer_origin } : {}),
     ...(row.submission_id ? { submissionId: row.submission_id } : {}),
     ...(row.outcome ? { outcome: JSON.parse(row.outcome) as TurnOutcome } : {}),
     updatedAt: row.updated_at,

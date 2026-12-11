@@ -6,13 +6,21 @@ import { z } from "zod";
 const A2A_VERSION = "1.0";
 
 /**
- * A peer name is also the gateway path segment, so no other character may reach a URL. The config
+ * A peer name is also a gateway path segment, so no other character may reach a URL. The config
  * schema applies the same rule at parse time; this copy guards every other caller.
  */
 export const PEER_NAME = /^[a-z0-9-]+$/u;
 
+/**
+ * The request metadata key a colonist uses to name itself when it asks a peer. The receiving
+ * colonist keeps only this value; every other metadata key is ignored.
+ */
+export const PEER_ORIGIN_METADATA = "cloud-colony/peer-origin";
+
 /** LiteLLM registers A2A under this prefix; issue #9 and the deployment docs agree. */
 const A2A_PATH = "a2a";
+
+const CARD_PATH = "/.well-known/agent-card.json";
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 308, 307]);
 
@@ -40,22 +48,45 @@ const envelopeSchema = z
   })
   .loose();
 
-/** One A2A `SendMessage` to a peer through the LiteLLM gateway. Never retried. */
-export interface PeerClient {
-  readonly send: (peer: string, text: string) => Promise<string>;
-}
-
 /**
- * The absolute URL the gateway serves one peer at.
- *
- * Validating here, not only in the config, keeps every caller — including one that builds a name
- * from a request — inside `/a2a/<name>`.
+ * How one peer authenticates. `litellm` is the colonist's own gateway key and is valid only when
+ * the destination origin is the gateway; `bearerEnv` names an environment variable that is read
+ * at composition time.
  */
+export type PeerAuth = "none" | "litellm" | { readonly bearerEnv: string };
+
+/** The absolute URL the gateway serves one peer at. */
 export function peerUrl(gateway: URL, peer: string, suffix = ""): URL {
   if (!PEER_NAME.test(peer)) {
     throw new Error("A peer name may contain only lowercase letters, digits, and hyphens.");
   }
   return new URL(`${A2A_PATH}/${peer}${suffix}`, gateway);
+}
+
+/** A peer's card is always one segment below the configured A2A endpoint. */
+export function peerCardUrl(endpoint: URL): URL {
+  const base = endpoint.pathname.replace(/\/+$/u, "");
+  return new URL(`${base}${CARD_PATH}`, endpoint.origin);
+}
+
+/**
+ * The headers one peer's destination requires. The LiteLLM key is returned only for `litellm`,
+ * which composition has already restricted to the gateway origin.
+ */
+export function peerAuthHeaders(input: {
+  readonly auth: PeerAuth;
+  readonly apiKey: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Record<string, string> {
+  if (input.auth === "none") return {};
+  if (input.auth === "litellm") return { Authorization: `Bearer ${input.apiKey}` };
+  const value = input.env[input.auth.bearerEnv]?.trim();
+  if (!value) {
+    throw new Error(
+      `capabilities.peers endpoint auth names ${input.auth.bearerEnv}, which is not set.`,
+    );
+  }
+  return { Authorization: `Bearer ${value}` };
 }
 
 const joinText = (parts: readonly { text: string }[] | undefined): string =>
@@ -105,6 +136,13 @@ async function fetchSafely(url: URL, init: RequestInit): Promise<Response> {
   }
 }
 
+/** True when `next` stays at or below the configured path prefix. */
+function withinPath(next: URL, base: string): boolean {
+  if (next.pathname === base) return true;
+  const prefix = base.endsWith("/") ? base : `${base}/`;
+  return next.pathname.startsWith(prefix);
+}
+
 /**
  * One request, following at most one redirect and only within the peer's own path.
  *
@@ -115,84 +153,104 @@ async function fetchSafely(url: URL, init: RequestInit): Promise<Response> {
  * An ingress in front of the gateway can still add one, and following it blindly would replay the
  * prompt at whatever host the `Location` names. A redirect that leaves the origin or the peer's
  * path, a second hop, or a status that would rewrite `POST` to `GET` all fail instead.
+ *
+ * A direct endpoint's base path is its configured path, so a root endpoint (`/`) accepts any
+ * same-origin redirect while a nested endpoint stays inside its prefix.
  */
 export async function peerRequest(
   url: URL,
   init: RequestInit,
   method: "GET" | "POST",
+  basePath: string = url.pathname,
 ): Promise<Response> {
   const response = await fetchSafely(url, { ...init, method, redirect: "manual" });
   if (!REDIRECT_STATUSES.has(response.status)) return response;
 
   const location = response.headers.get("location");
-  if (!location) throw new Error(`the gateway redirected ${url.pathname} without a location`);
+  if (!location) throw new Error(`the peer redirected ${url.pathname} without a location`);
   // 301, 302, and 303 rewrite a POST to GET, which would drop the message body.
   if (method === "POST" && response.status !== 307 && response.status !== 308) {
     throw new Error(
-      `the gateway redirected the message with HTTP ${response.status}, which would drop it`,
+      `the peer redirected the message with HTTP ${response.status}, which would drop it`,
     );
   }
   const next = new URL(location, url);
   if (next.origin !== url.origin) {
-    throw new Error(`the gateway redirected ${url.pathname} to another origin`);
+    throw new Error(`the peer redirected ${url.pathname} to another origin`);
   }
-  if (!next.pathname.startsWith(`${url.pathname}/`)) {
-    throw new Error(`the gateway redirected ${url.pathname} outside the peer path`);
+  if (!withinPath(next, basePath)) {
+    throw new Error(`the peer redirected ${url.pathname} outside its path`);
   }
   // `redirect: "error"` makes a second hop fail instead of chaining.
   return fetchSafely(next, { ...init, method, redirect: "error" });
 }
 
-export function createPeerClient(input: {
-  readonly gateway: URL;
-  readonly apiKey: string;
+export interface PeerSendInput {
+  readonly url: URL;
+  readonly basePath: string;
+  readonly headers: Readonly<Record<string, string>>;
+  /** The colonist making the call, sent as `cloud-colony/peer-origin`. */
+  readonly caller: string;
+  readonly text: string;
   readonly timeoutMs: number;
-}): PeerClient {
-  return {
-    async send(peer: string, prompt: string): Promise<string> {
-      const response = await peerRequest(
-        peerUrl(input.gateway, peer),
-        {
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-            Authorization: `Bearer ${input.apiKey}`,
-            // Every colonist listener rejects a request without it, so a version-less call would be
-            // answered with a protocol error instead of a reply.
-            "A2A-Version": A2A_VERSION,
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: randomUUID(),
-            method: "SendMessage",
-            params: {
-              tenant: "",
-              message: {
-                messageId: randomUUID(),
-                contextId: randomUUID(),
-                role: "ROLE_USER",
-                parts: [{ text: prompt }],
-              },
-            },
-          }),
-          signal: AbortSignal.timeout(input.timeoutMs),
+  /** The tool invocation's signal; the timeout is combined with it. */
+  readonly signal?: AbortSignal;
+}
+
+/** One A2A `SendMessage` to a peer. Never retried. */
+export async function sendPeerMessage(input: PeerSendInput): Promise<string> {
+  const timeout = AbortSignal.timeout(input.timeoutMs);
+  const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
+  let response: Response;
+  try {
+    response = await peerRequest(
+      input.url,
+      {
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          ...input.headers,
+          // Every colonist listener rejects a request without it, so a version-less call would be
+          // answered with a protocol error instead of a reply.
+          "A2A-Version": A2A_VERSION,
         },
-        "POST",
-      );
-      if (!response.ok) {
-        // The body may name a key or an internal route; the status is what a caller can act on.
-        throw new Error(`the gateway answered with HTTP ${response.status}`);
-      }
-      const envelope = envelopeSchema.safeParse(await response.json().catch(() => undefined));
-      if (!envelope.success) throw new Error("the peer returned an invalid A2A response");
-      if (envelope.data.error) {
-        throw new Error(
-          `the peer rejected the message: ${envelope.data.error.message ?? "an A2A error"}`,
-        );
-      }
-      const answer = replyText(envelope.data.result);
-      if (!answer) throw new Error("the peer returned no text");
-      return answer;
-    },
-  };
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: randomUUID(),
+          method: "SendMessage",
+          params: {
+            tenant: "",
+            metadata: { [PEER_ORIGIN_METADATA]: input.caller },
+            message: {
+              messageId: randomUUID(),
+              contextId: randomUUID(),
+              role: "ROLE_USER",
+              parts: [{ text: input.text }],
+            },
+          },
+        }),
+        signal,
+      },
+      "POST",
+      input.basePath,
+    );
+  } catch (error) {
+    // An aborted tool invocation is not a timeout the model can retry by raising a limit.
+    if (input.signal?.aborted) throw new Error("was cancelled");
+    throw error;
+  }
+  if (!response.ok) {
+    // The body may name a key or an internal route; the status is what a caller can act on.
+    throw new Error(`the peer answered with HTTP ${response.status}`);
+  }
+  const envelope = envelopeSchema.safeParse(await response.json().catch(() => undefined));
+  if (!envelope.success) throw new Error("the peer returned an invalid A2A response");
+  if (envelope.data.error) {
+    throw new Error(
+      `the peer rejected the message: ${envelope.data.error.message ?? "an A2A error"}`,
+    );
+  }
+  const answer = replyText(envelope.data.result);
+  if (!answer) throw new Error("the peer returned no text");
+  return answer;
 }

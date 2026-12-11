@@ -1,6 +1,6 @@
 # Capabilities
 
-A capability is one optional power a colonist can enable in config: peer delegation and Pi tools today; memory
+A capability is one optional power a colonist can enable in config: peer calls and Pi tools today; memory
 and MCP later. Each capability owns its config schema, its secrets, its egress, its
 card contributions, and its implementation. The runtime only knows the contract.
 
@@ -8,17 +8,17 @@ The contract lives in
 [`src/runtime/capabilities/contract.ts`](../src/runtime/capabilities/contract.ts).
 `src/runtime/capabilities/schema.ts` derives the config vocabulary from it and
 `src/runtime/capabilities/compose.ts` enables what the config names. Capability implementations
-live under `src/runtime/capabilities/<id>/`; peer delegation is in
+live under `src/runtime/capabilities/<id>/`; peer calls are in
 `src/runtime/capabilities/peers/`.
 
 ## The four ids
 
-| Id       | Factory | Block                     | Effect                                                                          |
-| -------- | ------- | ------------------------- | ------------------------------------------------------------------------------- |
-| `peers`  | yes     | `allow`, `gatewayBaseUrl` | Adds the delegate extension and one `delegate-<peer>` skill per reachable peer. |
-| `memory` | no      | must be `{}`              | None. Enabling it fails at boot.                                                |
-| `tools`  | yes     | `allow`                   | Enables the selected Pi tools.                                                  |
-| `mcp`    | no      | must be `{}`              | None. Enabling it fails at boot.                                                |
+| Id       | Factory | Block                                  | Effect                                                                 |
+| -------- | ------- | -------------------------------------- | ---------------------------------------------------------------------- |
+| `peers`  | yes     | `allow`, `discovery`, `gatewayBaseUrl` | Adds the `speak_to_colonist` model tool and the peer prompt directory. |
+| `memory` | no      | must be `{}`                           | None. Enabling it fails at boot.                                       |
+| `tools`  | yes     | `allow`                                | Enables the selected Pi tools.                                         |
+| `mcp`    | no      | must be `{}`                           | None. Enabling it fails at boot.                                       |
 
 `memory` and `mcp` are the pattern for an unimplemented capability: the id is known, the
 config schema is declared, and the entry has no factory. Each has a module under
@@ -81,8 +81,8 @@ work.
    cards, so advertising them would put the card ahead of the handler.
 
 5. **Keep the factory synchronous and network-free.** Composition runs in `config explain` as well
-   as at boot. Discovery or the first request belongs to `bootstrap.ts` (see `withPeerSkills`) or to
-   the capability's own methods, not to the factory.
+   as at boot. Discovery or the first request belongs to `bootstrap.ts` or to the capability's own
+   methods, not to the factory.
 
 6. **Test the contract.** Add cases to
    [`tests/contract/capabilities.test.ts`](../tests/contract/capabilities.test.ts) for the parse,

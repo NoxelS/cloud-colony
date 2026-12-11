@@ -75,3 +75,22 @@ runtime:
 #     environment: production
 #   timeoutMs: 5000
 #   refreshSeconds: 300
+
+# Optional peers. When at least one allowed peer is discovered at boot, the colonist gets the
+# speak_to_colonist tool and a peer directory in its prompt. Omit this block for no peers.
+# capabilities:
+#   peers:
+#     allow: "*"                 # or [researcher, cloudflare-ops]
+#     discovery:
+#       litellm: true            # GET /v1/agents through the gateway; default true
+#       endpoints:
+#         - name: researcher
+#           url: http://researcher-colonist.cloud-colony.svc.cluster.local:8080/
+#           # auth: none         # default: no authorization header
+#         - name: metrics
+#           url: http://metrics.cloud-colony.svc.cluster.local:8080/
+#           auth:
+#             bearerEnv: METRICS_TOKEN
+#     # gatewayBaseUrl: http://litellm.litellm.svc.cluster.local:4000
+#     discoveryTimeoutMs: 5000
+#     requestTimeoutMs: 600000

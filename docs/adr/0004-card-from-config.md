@@ -16,8 +16,8 @@ does not serve.
 - name is the title-cased `metadata.id`; description is `metadata.description`;
 - version is `metadata.version`, or the package version when unset;
 - input and output modes are `text/plain`;
-- the base skill id is `metadata.id`, plus one skill per enabled capability (a reachable peer adds
-  `delegate-<peer>`);
+- the base skill id is `metadata.id`, plus one skill per enabled capability that contributes one;
+  peers contribute no skill, because the model tool is not a card capability;
 - capability flags come from contributions, which may only confirm `false`; the executor rejects
   streaming, push notifications, and extended cards;
 - `securitySchemes` is empty because the listener does not authenticate; the network boundary and
@@ -34,5 +34,5 @@ The card is byte-stable for a given config and peer set. The contract test compa
   LiteLLM `agent_card_params` copy from the served card.
 - The card cannot get ahead of the handler: a duplicate skill id or an unsupported flag throws
   before the socket binds.
-- Peer topology is visible: discovery adds the peers that answered, so the card shows the real
-  reachable set rather than the allow list.
+- Peer topology is not advertised. The card lists only what the handler serves; the model learns
+  about reachable peers from its prompt, not from a delegate skill.
