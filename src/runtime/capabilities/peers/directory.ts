@@ -181,6 +181,15 @@ export function isPeersCapability(capability: Capability): capability is PeersCa
   return capability.id === "peers";
 }
 
+/** Validate a delegation target before any request is admitted or sent. */
+export function assertAllowedPeer(peers: PeersCapability, peer: string): void {
+  if (!PEER_NAME.test(peer) || !peers.isAllowed(peer)) {
+    throw new RequestMalformedError(
+      `Peer '${peer}' is not in capabilities.peers.allow. Add it to the config to delegate to it.`,
+    );
+  }
+}
+
 /**
  * Forward one message to an allowlisted peer, or explain why it cannot be. One request, one error:
  * a peer outside the allow list is never retried and never reached directly.
@@ -190,11 +199,7 @@ export async function delegateText(
   peer: string,
   text: string,
 ): Promise<string> {
-  if (!PEER_NAME.test(peer) || !peers.isAllowed(peer)) {
-    throw new RequestMalformedError(
-      `Peer '${peer}' is not in capabilities.peers.allow. Add it to the config to delegate to it.`,
-    );
-  }
+  assertAllowedPeer(peers, peer);
   try {
     return await peers.client.send(peer, text);
   } catch (error) {

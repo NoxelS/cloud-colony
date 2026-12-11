@@ -6,6 +6,7 @@ import { startA2aServer } from "./a2a/server.js";
 import { type Composition, compose } from "./capabilities/compose.js";
 import { capabilityManifest } from "./capabilities/contract.js";
 import {
+  assertAllowedPeer,
   delegateFrom,
   delegateSkills,
   delegateText,
@@ -18,6 +19,7 @@ import { readLiteLlmConfig } from "./litellm-config.js";
 import {
   createSessionGenerator,
   createTextGenerator,
+  type GenerateTextOptions,
   ModelRequestError,
   type SessionGenerator,
 } from "./llm/client.js";
@@ -31,31 +33,39 @@ import { LensOtlpTelemetry } from "./telemetry/lens-otlp.js";
 export interface MessageReplyDeps {
   readonly peers: PeersCapability | undefined;
   /** The local model path, used when the message names no peer. */
-  readonly generate: (text: string) => Promise<string>;
+  readonly generate: (text: string, options?: GenerateTextOptions) => Promise<string>;
 }
 
-/**
- * The reply the colonist gives a `SendMessage`: the peer's text when the caller named one, the local
- * model otherwise. Exported so the delegation decision is exercised end to end, not restated by a
- * test.
- */
+export function validateDelegate(
+  request: TextRequest,
+  peers: PeersCapability | undefined,
+): string | undefined {
+  const delegate = delegateFrom(request.metadata, request.message.metadata);
+  if (delegate.kind === "invalid") throw new RequestMalformedError(delegate.reason);
+  if (delegate.kind !== "peer") return undefined;
+  if (!peers) {
+    throw new RequestMalformedError(
+      "Delegation needs capabilities.peers, which this config does not enable.",
+    );
+  }
+  assertAllowedPeer(peers, delegate.peer);
+  return delegate.peer;
+}
+
 export function createMessageReply(
   deps: MessageReplyDeps,
-): (request: TextRequest) => Promise<string> {
-  return async ({ text, message, metadata }) => {
-    const delegate = delegateFrom(metadata, message.metadata);
-    if (delegate.kind === "invalid") throw new RequestMalformedError(delegate.reason);
-    if (delegate.kind === "peer") {
-      // Delegation is opt-in per message, and a colonist that may delegate still answers its own
-      // prompts. Only a message that names a peer is forwarded.
-      if (!deps.peers) {
-        throw new RequestMalformedError(
-          "Delegation needs capabilities.peers, which this config does not enable.",
-        );
-      }
-      return await delegateText(deps.peers, delegate.peer, text);
-    }
-    return await deps.generate(text);
+): (
+  request: TextRequest,
+  options?: Pick<GenerateTextOptions, "signal" | "observe">,
+) => Promise<string> {
+  return async (request, options) => {
+    const peers = deps.peers;
+    const peer = validateDelegate(request, peers);
+    if (peer && peers) return await delegateText(peers, peer, request.text);
+    return await deps.generate(request.text, {
+      ...options,
+      requestId: request.message.messageId,
+    });
   };
 }
 
@@ -177,7 +187,7 @@ export async function bootstrap(argv: string[]): Promise<void> {
 
   const reply = createMessageReply({
     peers,
-    generate: async (text) => {
+    generate: async (text, options) => {
       try {
         if (telemetry) {
           return await telemetry.startSpan(
@@ -188,11 +198,16 @@ export async function bootstrap(argv: string[]): Promise<void> {
                 "gen_ai.agent.name": config.metadata.id,
               },
             },
-            (span) => generate({ text, context: withTelemetry(span, BACKGROUND_CONTEXT) }),
+            (span) =>
+              generate({
+                text,
+                ...options,
+                context: withTelemetry(span, BACKGROUND_CONTEXT),
+              }),
           );
         }
-        return await generate({ text, context: BACKGROUND_CONTEXT });
-      } catch (error) {
+        return await generate({ text, ...options, context: BACKGROUND_CONTEXT });
+      } catch (error: unknown) {
         // A limit failure already names the limit to raise; only an unexpected error is replaced.
         if (error instanceof ModelRequestError) throw error;
         throw new Error(
@@ -209,12 +224,12 @@ export async function bootstrap(argv: string[]): Promise<void> {
     await closeSessions?.().catch(() => {});
     throw error;
   }
+  const validateStreamingRequest = (request: TextRequest): void => {
+    validateDelegate(request, peers);
+  };
   await startA2aServer(
     () => buildAgentCard({ config, composition: served }),
-    (card) =>
-      sessions
-        ? createTextMessageHandler(card, reply, sessions)
-        : createTextMessageHandler(card, reply),
+    (card) => createTextMessageHandler(card, reply, sessions, validateStreamingRequest),
     {
       port: config.server.port,
       ...(config.server.baseUrl ? { baseUrl: config.server.baseUrl } : {}),

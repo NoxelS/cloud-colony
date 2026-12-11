@@ -35,6 +35,132 @@ const reportedLimits =
     : { max_input_tokens: 131_072, max_output_tokens: 16_384, supports_reasoning: true };
 const traceSpans = [];
 const { promise: exported, resolve: finishExport } = Promise.withResolvers();
+const toolFixturePath = join(process.cwd(), `.colonist-stream-tool-${process.pid}.txt`);
+const toolOutputMarker = `PRIVATE_TOOL_OUTPUT_${process.pid}`;
+const privateAssistantMarker = `PRIVATE_ASSISTANT_ROUND_${process.pid}`;
+const privateReasoningMarker = `PRIVATE_REASONING_${process.pid}`;
+const firstModelChunk = Promise.withResolvers();
+const secondModelRequest = Promise.withResolvers();
+const releaseFinalChunk = Promise.withResolvers();
+const upstreamClosed = Promise.withResolvers();
+
+function withinDeadline(promise, label, timeoutMs = 5_000) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} exceeded ${timeoutMs} ms`)), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function createSseReader(response) {
+  const source = response.body?.getReader();
+  assert.ok(source, "The streaming response has a body");
+  const decoder = new TextDecoder();
+  const queued = [];
+  let buffer = "";
+
+  function enqueue(frame) {
+    const data = frame
+      .split(/\r?\n/u)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).replace(/^ /u, ""))
+      .join("\n");
+    if (data) queued.push(JSON.parse(data));
+  }
+
+  return {
+    async next() {
+      while (!queued.length) {
+        const { done, value } = await source.read();
+        if (done) {
+          buffer += decoder.decode();
+          if (buffer.trim()) enqueue(buffer);
+          return queued.shift();
+        }
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split(/\r?\n\r?\n/u);
+        buffer = frames.pop() ?? "";
+        for (const frame of frames) enqueue(frame);
+      }
+      return queued.shift();
+    },
+    cancel() {
+      return source.cancel();
+    },
+  };
+}
+
+async function nextStreamEvent(reader, label) {
+  const event = await withinDeadline(reader.next(), label);
+  assert.ok(event, `SSE ended before ${label}`);
+  return event;
+}
+
+async function receiveUntil(reader, events, predicate, label) {
+  while (true) {
+    const event = await nextStreamEvent(reader, label);
+    events.push(event);
+    if (predicate(event)) return event;
+  }
+}
+
+async function receiveToEnd(reader, events, label) {
+  while (true) {
+    const event = await withinDeadline(reader.next(), label);
+    if (!event) return;
+    events.push(event);
+  }
+}
+
+function textFromParts(parts = []) {
+  return parts.map((part) => (typeof part.text === "string" ? part.text : "")).join("");
+}
+
+function reconstructArtifacts(events, taskId) {
+  let text = "";
+  const updates = events.flatMap((event) =>
+    event.result?.artifactUpdate ? [event.result.artifactUpdate] : [],
+  );
+  for (const update of updates) {
+    assert.equal(update.taskId, taskId);
+    assert.equal(update.artifact?.artifactId, taskId);
+    const chunk = textFromParts(update.artifact?.parts);
+    text = update.append ? text + chunk : chunk;
+  }
+  return { text, updates };
+}
+
+function writeModelChunk(response, payload, delta, finishReason = null) {
+  response.write(
+    `data: ${JSON.stringify({
+      id: "smoke-test",
+      object: "chat.completion.chunk",
+      created: 0,
+      model: payload.model,
+      choices: [{ index: 0, delta, finish_reason: finishReason }],
+    })}\n\n`,
+  );
+}
+
+function finishModelStream(response, payload, finishReason = "stop") {
+  response.end(
+    `data: ${JSON.stringify({
+      id: "smoke-test",
+      object: "chat.completion.chunk",
+      created: 0,
+      model: payload.model,
+      choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
+    })}\n\ndata: [DONE]\n\n`,
+  );
+}
+
+const streamingModes = new Set([
+  "stream-success",
+  "stream-failure",
+  "stream-disconnect",
+  "stream-tools",
+  "stream-client",
+]);
 const server = createServer(async (request, response) => {
   if (traced && request.url === "/v1/traces") {
     assert.equal(request.method, "POST");
@@ -123,12 +249,22 @@ const server = createServer(async (request, response) => {
   }
   const userMessages = payload.messages.filter((message) => message.role === "user");
   assert.equal(userMessages.length, 1, "The request carries the incoming A2A text once");
-  assert.ok(
-    ["Hello", "Hello again"].includes(userMessages[0].content),
-    `Unexpected user message: ${userMessages[0].content}`,
-  );
+  if (mode === "stream-tools") {
+    assert.equal(userMessages[0].content, "Read the fixture file and answer.");
+    assert.ok(payload.tools?.some(({ function: tool }) => tool.name === "read"));
+  } else {
+    assert.ok(
+      ["Hello", "Hello again"].includes(userMessages[0].content),
+      `Unexpected user message: ${userMessages[0].content}`,
+    );
+  }
 
   if (mode === "reject" && requests === 1) {
+    response.writeHead(401, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ error: { message: `Invalid key: ${apiKey}` } }));
+    return;
+  }
+  if (mode === "stream-failure" && requests === 1) {
     response.writeHead(401, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ error: { message: `Invalid key: ${apiKey}` } }));
     return;
@@ -165,6 +301,44 @@ const server = createServer(async (request, response) => {
         choices: [{ index: 0, delta: {}, finish_reason: "length" }],
       })}\n\ndata: [DONE]\n\n`,
     );
+    return;
+  }
+  if (mode === "stream-tools" && requests === 1) {
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    writeModelChunk(response, payload, {
+      role: "assistant",
+      content: privateAssistantMarker,
+      reasoning_content: privateReasoningMarker,
+      tool_calls: [
+        {
+          index: 0,
+          id: "fixture-read-call",
+          type: "function",
+          function: { name: "read", arguments: JSON.stringify({ path: toolFixturePath }) },
+        },
+      ],
+    });
+    finishModelStream(response, payload, "tool_calls");
+    return;
+  }
+  const gatedGeneration =
+    (mode === "stream-success" || mode === "stream-disconnect" || mode === "stream-client") &&
+    requests === 1;
+  const gatedToolAnswer = mode === "stream-tools" && requests === 2;
+  if (gatedGeneration || gatedToolAnswer) {
+    if (gatedToolAnswer) secondModelRequest.resolve();
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    if (mode === "stream-disconnect") {
+      response.once("close", () => {
+        if (!response.writableEnded) upstreamClosed.resolve();
+      });
+    }
+    writeModelChunk(response, payload, { role: "assistant", content: "Hello " });
+    firstModelChunk.resolve();
+    await withinDeadline(releaseFinalChunk.promise, "final model chunk gate", 18_000);
+    if (response.destroyed) return;
+    writeModelChunk(response, payload, { content: "world!" });
+    finishModelStream(response, payload);
     return;
   }
   response.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -217,6 +391,7 @@ function configText({
   litellmPrompt,
   modelExtra = "",
   runtimeExtra = "",
+  capabilitiesExtra = "",
 }) {
   const prompt = promptFile
     ? `prompt:\n  file: ${promptFile}\n  maxBytes: 32768\n`
@@ -248,7 +423,7 @@ model:
   name: Qwen 4 35B A3B
 ${modelExtra}server:
   port: ${port}
-${advertise ? `  baseUrl: ${advertisedUrl}\n` : ""}${prompt}${runtimeExtra}`;
+${advertise ? `  baseUrl: ${advertisedUrl}\n` : ""}${prompt}${runtimeExtra}${capabilitiesExtra}`;
 }
 
 /** The model and runtime lines each limit mode adds to the fixture's config. */
@@ -269,6 +444,8 @@ function modeConfig(name) {
   if (name === "retry") return { runtimeExtra: "runtime:\n  stream:\n    maxRetries: 1\n" };
   if (name === "timeout")
     return { runtimeExtra: "runtime:\n  stream:\n    timeoutMs: 100\n    maxRetries: 0\n" };
+  if (name === "stream-tools")
+    return { capabilitiesExtra: "capabilities:\n  tools:\n    allow: [read]\n" };
   return {};
 }
 
@@ -280,6 +457,7 @@ const mountedConfig = process.env.COLONIST_CONFIG;
 const inlineConfig = process.env.COLONIST_CONFIG_B64;
 let directory;
 try {
+  if (mode === "stream-tools") await writeFile(toolFixturePath, `${toolOutputMarker}\n`);
   const childArgs = [];
   let cwd = process.cwd();
   if (mountedConfig) {
@@ -328,7 +506,11 @@ try {
     );
     env.COLONIST_CONFIG = configPath;
     expectedOperator = operatorOverlay;
-  } else if (modeConfig(mode).modelExtra || modeConfig(mode).runtimeExtra) {
+  } else if (
+    modeConfig(mode).modelExtra ||
+    modeConfig(mode).runtimeExtra ||
+    modeConfig(mode).capabilitiesExtra
+  ) {
     directory = await mkdtemp(join(tmpdir(), "cloud-colony-smoke-"));
     const configPath = join(directory, "colonist.yaml");
     await writeFile(configPath, configText({ port: 0, advertise: false, ...modeConfig(mode) }));
@@ -355,7 +537,8 @@ try {
   const lines = createInterface({ input: child.stdout });
   // The run boots the agent, serves both greetings, and exits on SIGTERM. Under qemu that costs
   // more than the native default, so scripts/container-check.mjs raises the budget per platform.
-  const deadlineMs = Number(process.env.COLONIST_SMOKE_DEADLINE_MS) || 8_000;
+  const deadlineMs =
+    Number(process.env.COLONIST_SMOKE_DEADLINE_MS) || (streamingModes.has(mode) ? 20_000 : 8_000);
   let deadlineExpired = false;
   const deadline = setTimeout(() => {
     deadlineExpired = true;
@@ -384,7 +567,7 @@ try {
     assert.equal(agentInterface.protocolBinding, "JSONRPC");
     assert.equal(agentInterface.protocolVersion, "1.0");
     assert.equal(card.skills[0].id, agentId);
-    assert.equal(card.capabilities.streaming ?? false, false);
+    assert.equal(card.capabilities.streaming, true);
     assert.equal(requests, 0);
 
     const rpc = async (id, method, params) => {
@@ -406,7 +589,260 @@ try {
     const send = (id, parts, messageId = id) =>
       rpc(id, "SendMessage", { message: { messageId, role: "ROLE_USER", parts } });
 
-    if (mode === "client") {
+    const streamRequest = (id, parts, signal) =>
+      fetch(new URL(new URL(agentInterface.url).pathname, origin), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+          "A2A-Version": "1.0",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          method: "SendStreamingMessage",
+          params: {
+            message: { messageId: id, role: "ROLE_USER", parts },
+          },
+        }),
+        signal,
+      });
+
+    const openTaskStream = async (id, text, signal) => {
+      const response = await streamRequest(id, [{ text }], signal);
+      assert.match(response.headers.get("content-type") ?? "", /text\/event-stream/u);
+      const reader = createSseReader(response);
+      const first = await nextStreamEvent(reader, `${id} initial task`);
+      assert.equal(first.id, id);
+      assert.ok(first.result?.task, JSON.stringify(first));
+      return { reader, events: [first], task: first.result.task };
+    };
+
+    const checkStreamIds = (stream, id) => {
+      for (const event of stream.events) {
+        assert.equal(event.id, id);
+        const update = event.result?.statusUpdate ?? event.result?.artifactUpdate;
+        if (update) {
+          assert.equal(update.taskId, stream.task.id);
+          assert.equal(update.contextId, stream.task.contextId);
+        }
+      }
+    };
+
+    const collectArtifactStatus = (events) =>
+      events.filter((event) => event.result?.statusUpdate?.status?.state);
+
+    if (streamingModes.has(mode) && mode === "stream-success") {
+      const stream = await openTaskStream("stream-success", "Hello");
+      assert.equal(stream.task.status.state, "TASK_STATE_SUBMITTED");
+      assert.ok(stream.task.contextId);
+      await receiveUntil(
+        stream.reader,
+        stream.events,
+        (event) => event.result?.statusUpdate?.status?.state === "TASK_STATE_WORKING",
+        "initial WORKING status",
+      );
+      await withinDeadline(firstModelChunk.promise, "first upstream model chunk");
+      const preview = await receiveUntil(
+        stream.reader,
+        stream.events,
+        (event) => event.result?.artifactUpdate && !event.result.artifactUpdate.lastChunk,
+        "provisional artifact before final model chunk",
+      );
+      const firstUpdate = preview.result.artifactUpdate;
+      assert.notEqual(firstUpdate.append, true);
+      assert.equal(textFromParts(firstUpdate.artifact.parts), "Hello");
+      assert.equal(firstUpdate.artifact.artifactId, stream.task.id);
+      releaseFinalChunk.resolve();
+      await receiveToEnd(stream.reader, stream.events, "stream-success EOF");
+      const { text, updates } = reconstructArtifacts(stream.events, stream.task.id);
+      assert.equal(text, "Hello world!");
+      assert.equal(updates.filter((update) => update.lastChunk).length, 1);
+      const completed = stream.events.findIndex(
+        (event) => event.result?.statusUpdate?.status?.state === "TASK_STATE_COMPLETED",
+      );
+      const finalArtifact = stream.events.findIndex(
+        (event) => event.result?.artifactUpdate?.lastChunk,
+      );
+      assert.ok(finalArtifact >= 0 && finalArtifact < completed);
+      assert.equal(
+        collectArtifactStatus(stream.events).filter(
+          (event) => event.result.statusUpdate.status.state === "TASK_STATE_COMPLETED",
+        ).length,
+        1,
+      );
+      checkStreamIds(stream, "stream-success");
+      assert.equal(requests, 1);
+    } else if (mode === "stream-failure") {
+      const invalid = await streamRequest("invalid-stream", [{ data: { private: true } }]);
+      const invalidResult = await invalid.json();
+      assert.ok(invalidResult.error, JSON.stringify(invalidResult));
+      assert.equal(requests, 0, "Invalid streamed input fails before model admission");
+
+      const stream = await openTaskStream("stream-failure", "Hello");
+      await receiveUntil(
+        stream.reader,
+        stream.events,
+        (event) => event.result?.statusUpdate?.status?.state === "TASK_STATE_WORKING",
+        "failure WORKING status",
+      );
+      const failed = await receiveUntil(
+        stream.reader,
+        stream.events,
+        (event) => event.result?.statusUpdate?.status?.state === "TASK_STATE_FAILED",
+        "sanitized FAILED status",
+      );
+      await receiveToEnd(stream.reader, stream.events, "stream-failure EOF");
+      const failureText = textFromParts(failed.result.statusUpdate.status.message?.parts);
+      assert.ok(failureText);
+      assert.ok(!JSON.stringify(stream.events).includes(apiKey));
+      assert.equal(
+        stream.events.some((event) => event.result?.artifactUpdate?.lastChunk),
+        false,
+        "A failed task has no successful result artifact",
+      );
+      checkStreamIds(stream, "stream-failure");
+      const ordinary = await send("after-stream-failure", [{ text: "Hello again" }]);
+      assert.deepEqual(ordinary.result.message.parts, [{ text: "Hello world!" }]);
+      assert.equal(requests, 2, "A later ordinary request still reaches the model");
+    } else if (mode === "stream-disconnect") {
+      const controller = new AbortController();
+      let stream;
+      try {
+        stream = await openTaskStream("stream-disconnect", "Hello", controller.signal);
+        await receiveUntil(
+          stream.reader,
+          stream.events,
+          (event) => event.result?.statusUpdate?.status?.state === "TASK_STATE_WORKING",
+          "disconnect WORKING status",
+        );
+        await withinDeadline(firstModelChunk.promise, "disconnect preview model chunk");
+        const preview = await receiveUntil(
+          stream.reader,
+          stream.events,
+          (event) => event.result?.artifactUpdate && !event.result.artifactUpdate.lastChunk,
+          "disconnect provisional artifact",
+        );
+        assert.equal(textFromParts(preview.result.artifactUpdate.artifact.parts), "Hello");
+        controller.abort();
+        await stream.reader.cancel().catch(() => undefined);
+        await withinDeadline(upstreamClosed.promise, "upstream HTTP abort after disconnect");
+      } finally {
+        controller.abort();
+        releaseFinalChunk.resolve();
+        await stream?.reader.cancel().catch(() => undefined);
+      }
+      const ordinary = await send("after-stream-disconnect", [{ text: "Hello again" }]);
+      assert.deepEqual(ordinary.result.message.parts, [{ text: "Hello world!" }]);
+      assert.equal(requests, 2, "The disconnected run does not poison later requests");
+    } else if (mode === "stream-tools") {
+      const stream = await openTaskStream("stream-tools", "Read the fixture file and answer.");
+      await receiveUntil(
+        stream.reader,
+        stream.events,
+        (event) => event.result?.statusUpdate?.status?.state === "TASK_STATE_WORKING",
+        "tool WORKING status",
+      );
+      const started = await receiveUntil(
+        stream.reader,
+        stream.events,
+        (event) =>
+          textFromParts(event.result?.statusUpdate?.status?.message?.parts) === "Running a tool.",
+        "safe tool start status",
+      );
+      assert.equal(started.result.statusUpdate.status.state, "TASK_STATE_WORKING");
+      await receiveUntil(
+        stream.reader,
+        stream.events,
+        (event) =>
+          textFromParts(event.result?.statusUpdate?.status?.message?.parts) === "Tool finished.",
+        "safe tool finish status",
+      );
+      await withinDeadline(secondModelRequest.promise, "second model generation after tool");
+      await withinDeadline(firstModelChunk.promise, "first final-answer model chunk");
+      assert.equal(
+        stream.events.some((event) => event.result?.artifactUpdate),
+        false,
+        "Tool-enabled partial assistant text stays private until settlement",
+      );
+      for (const privateValue of [
+        toolFixturePath,
+        toolOutputMarker,
+        privateAssistantMarker,
+        privateReasoningMarker,
+        "fixture-read-call",
+      ]) {
+        assert.ok(!JSON.stringify(stream.events).includes(privateValue));
+      }
+      releaseFinalChunk.resolve();
+      await receiveUntil(
+        stream.reader,
+        stream.events,
+        (event) => event.result?.statusUpdate?.status?.state === "TASK_STATE_COMPLETED",
+        "tool task completion",
+      );
+      await receiveToEnd(stream.reader, stream.events, "stream-tools EOF");
+      const { text, updates } = reconstructArtifacts(stream.events, stream.task.id);
+      assert.equal(text, "Hello world!");
+      assert.equal(updates.filter((update) => update.lastChunk).length, 1);
+      assert.equal(
+        stream.events.filter(
+          (event) => event.result?.statusUpdate?.status?.state === "TASK_STATE_COMPLETED",
+        ).length,
+        1,
+      );
+      for (const privateValue of [
+        toolFixturePath,
+        toolOutputMarker,
+        privateAssistantMarker,
+        privateReasoningMarker,
+        "fixture-read-call",
+      ]) {
+        assert.ok(!JSON.stringify(stream.events).includes(privateValue));
+      }
+      checkStreamIds(stream, "stream-tools");
+      assert.equal(requests, 2, "The model uses one tool round and one final generation");
+    } else if (mode === "stream-client") {
+      const client = spawn(
+        process.execPath,
+        [resolve(appRoot, "dist/cli/a2a-client.js"), origin, "--stream"],
+        { cwd: appRoot, env, stdio: ["pipe", "pipe", "pipe"] },
+      );
+      const clientClosed = once(client, "close");
+      const clientDeadline = setTimeout(() => client.kill("SIGKILL"), 15_000);
+      const statusDisplayed = Promise.withResolvers();
+      const previewDisplayed = Promise.withResolvers();
+      let output = "";
+      let errors = "";
+      client.stdout.setEncoding("utf8").on("data", (chunk) => {
+        output += chunk;
+        if (output.startsWith("Hello")) previewDisplayed.resolve();
+      });
+      client.stderr.setEncoding("utf8").on("data", (chunk) => {
+        errors += chunk;
+        if (/TASK_STATE_(?:SUBMITTED|WORKING)/u.test(errors)) statusDisplayed.resolve();
+      });
+      client.stdin.end("Hello\n/quit\n");
+      try {
+        await withinDeadline(firstModelChunk.promise, "CLI first model chunk");
+        await withinDeadline(previewDisplayed.promise, "CLI live preview");
+        assert.equal(output, "Hello", "The first answer preview is printed before final release");
+        await withinDeadline(statusDisplayed.promise, "CLI status on stderr");
+        assert.match(errors, /TASK_STATE_(?:SUBMITTED|WORKING)/u);
+        releaseFinalChunk.resolve();
+        assert.deepEqual(await withinDeadline(clientClosed, "streaming CLI exit", 15_000), [
+          0,
+          null,
+        ]);
+        assert.equal(output, "Hello world!\n");
+        assert.equal(requests, 1);
+      } finally {
+        clearTimeout(clientDeadline);
+        releaseFinalChunk.resolve();
+        client.kill("SIGKILL");
+        await clientClosed.catch(() => undefined);
+      }
+    } else if (mode === "client") {
       const client = spawn(process.execPath, [resolve(appRoot, "dist/cli/a2a-client.js"), origin], {
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -443,7 +879,6 @@ try {
       );
       if (mode === "timeout") {
         for (const reply of replies) {
-          // The failure names the limit to raise, never the provider's own message.
           assert.match(reply.error.message, /runtime\.stream\.timeoutMs/u);
         }
       } else {
@@ -550,9 +985,11 @@ try {
     lines.close();
   }
 } finally {
+  releaseFinalChunk.resolve();
   server.closeAllConnections();
   await new Promise((resolveClose, reject) =>
     server.close((error) => (error ? reject(error) : resolveClose())),
   );
   if (directory) await rm(directory, { recursive: true, force: true });
+  if (mode === "stream-tools") await rm(toolFixturePath, { force: true });
 }

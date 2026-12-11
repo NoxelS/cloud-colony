@@ -30,14 +30,12 @@ function cardName(id: string): string {
 }
 
 /**
- * Merge each contribution's flags over the runtime defaults; extensions accumulate in order.
- * The executor rejects streaming, push notifications, and extended cards, so a contribution may
- * only confirm a flag the runtime already serves false. Advertising anything else would put the
- * card ahead of the handler.
+ * Runtime-owned streaming is implemented here; contributions may confirm unsupported flags false,
+ * but cannot override the runtime's streaming capability.
  */
 function mergeCapabilities(contributions: readonly CapabilityContributions[]): AgentCapabilities {
   const merged: AgentCapabilities = {
-    streaming: false,
+    streaming: true,
     pushNotifications: false,
     extendedAgentCard: false,
     extensions: contributions.flatMap((entry) => entry.capabilities?.extensions ?? []),
@@ -48,11 +46,12 @@ function mergeCapabilities(contributions: readonly CapabilityContributions[]): A
     for (const flag of ["streaming", "pushNotifications", "extendedAgentCard"] as const) {
       const value = flags[flag];
       if (value === undefined) continue;
+      if (flag === "streaming") {
+        throw new Error(`capability '${entry.id}' contributes streaming, which is runtime-owned.`);
+      }
       if (value !== false) {
         throw new Error(
-          `capability '${entry.id}' contributes ${flag}, which this runtime does not implement. ` +
-            "The executor rejects streaming, push notifications, and extended agent cards, " +
-            "so the card must not advertise them.",
+          `capability '${entry.id}' contributes ${flag}, which this runtime does not implement.`,
         );
       }
       merged[flag] = value;
