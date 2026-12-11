@@ -140,14 +140,19 @@ delete the sessions; back up or deliberately retain the claim before removing it
 The local client can reattach to a task after a restart and reply to a completed task:
 
 ```sh
-pnpm a2a:client <agent-base-url> --resume <task-id>
+pnpm a2a:client <agent-base-url> [--stream] [--resume <task-id>]
 ```
 
-In the interactive client, `/reply <text>` starts a new turn referencing the resumed/completed
-task; `/quit` exits. Plain text continues the current conversation without an explicit reply
-reference. For manual runs, use one process per absolute database file. SQLite write
-serialization is not scheduler ownership; its WAL/SHM sidecars also need the same writable
-directory.
+Non-streaming remains the default. `--stream` opts into live task/artifact updates when the returned
+AgentCard advertises streaming; flags can appear in either order. If the card does not advertise
+streaming, the client uses the existing send/poll path. Once a streamed send starts, the client does
+not retry it as a second non-streaming send. Progress is written to stderr and text arrives on stdout
+without inserted separators; successful output ends with a newline, while failures or prematurely
+closed streams exit nonzero in piped mode. In the interactive client, `/reply <text>` is available
+only for a completed durable task or one loaded with `--resume`; `/quit` exits. Plain text continues
+the current conversation without an explicit reply reference. For manual runs, use one process per
+absolute database file. SQLite write serialization is not scheduler ownership; its WAL/SHM sidecars
+also need the same writable directory.
 
 ## LiteLLM side of the contract
 
@@ -156,9 +161,11 @@ config; that served card is the source of truth. LiteLLM does not fetch it. In L
 proxy reads the configured `agent_card_params` entry and serves those fields verbatim, so a
 URL-only entry registers but serves a card that is just that URL. The `proxy_config.agents` entry
 must therefore carry the card fields, generated from the served card at deploy time (fetch
-`/.well-known/agent-card.json` and write its fields into `agent_card_params`), and regenerated
-whenever the colonist card changes. See [`docs/deployment.md`](../docs/deployment.md) for the full
-rationale and the golden card (`tests/contract/card.golden.json`) for the reference values.
+`/.well-known/agent-card.json` and write its fields into `agent_card_params`), and be regenerated
+whenever the colonist card changes. Keep `capabilities.streaming: false` as a compatibility override
+until that particular proxy/ingress path has been verified live. See
+[`docs/deployment.md`](../docs/deployment.md) for the full rationale and the golden card
+(`tests/contract/card.golden.json`) for the reference values.
 
 What the proxy rewrites versus passes through (`a2a_endpoints.py:get_agent_card`,
 `agent_card.py:point_agent_card_at_proxy`, `version_convert.py:normalize_agent_card`):
@@ -179,6 +186,16 @@ The operator adjusts two things by hand: the top-level `url` (the colonist's in-
 which the proxy rewrites on the way out) and `protocolVersion`. Every other field is copied from
 the served card.
 
+The colonist's own card advertises streaming; the `false` flag in the example is only the proxy
+compatibility override. LiteLLM v1.110.0 source dispatches `SendStreamingMessage` through its
+`message/stream` compatibility path and wraps upstream output in SSE
+([`a2a_endpoints.py`](https://github.com/BerriAI/litellm/blob/v1.110.0/litellm/proxy/agent_endpoints/a2a_endpoints.py)).
+This static source behavior does not show whether the deployed proxy and ingress pass events through
+without buffering. **That path is not verified live**; retain `false` until an authorized A2A probe
+shows progress and artifact frames arriving before terminal completion. The Python chat script uses
+streaming only when the selected proxy card advertises it, displays live artifact updates in grey,
+and does not retry a failed stream as a second send.
+
 If a colonist uses `prompt.litellm`, it reads `GET /prompts/{promptId}` at the proxy root with the
 same `LITELLM_API_KEY`. Pinned LiteLLM 1.110.x requires proxy-admin view for that endpoint; a key
 with only `metadata.prompts` is rejected with 403. Prompt reads add no egress beyond LiteLLM.
@@ -197,6 +214,7 @@ agents:
       protocolVersion: "1.0"
       version: "0.0.0"
       capabilities:
+        # Compatibility override: keep false until this proxy/ingress path is verified live.
         streaming: false
       defaultInputModes: [text/plain]
       defaultOutputModes: [text/plain]

@@ -1,12 +1,15 @@
 import { once } from "node:events";
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AgentCard } from "@a2a-js/sdk";
-import type { A2ARequestHandler } from "@a2a-js/sdk/server";
+import { type A2ARequestHandler, defaultServerCallContextBuilder } from "@a2a-js/sdk/server";
 import { agentCardHandler, jsonRpcHandler, UserBuilder } from "@a2a-js/sdk/server/express";
 import express from "express";
 import { registerProbes } from "../health/probes.js";
 
 type CardMetadata = Omit<AgentCard, "supportedInterfaces">;
+
+export const STREAM_SIGNAL_KEY = "cloud-colony.streamSignal";
+const streamSignals = new WeakMap<IncomingHttpHeaders, AbortSignal>();
 
 export interface A2aServerOptions {
   readonly port: number;
@@ -87,10 +90,30 @@ export async function startA2aServer(
     };
     const requestHandler = createRequestHandler(card);
     const discovery = agentCardHandler({ agentCardProvider: requestHandler });
-    const rpc = jsonRpcHandler({ requestHandler, userBuilder: UserBuilder.noAuthentication });
+    const rpc = jsonRpcHandler({
+      requestHandler,
+      userBuilder: UserBuilder.noAuthentication,
+      contextBuilder: (options) => {
+        const context = defaultServerCallContextBuilder(options);
+        const signal = streamSignals.get(options.headers as IncomingHttpHeaders);
+        if (signal) context.state.set(STREAM_SIGNAL_KEY, signal);
+        return context;
+      },
+    });
     registerProbes(app);
     app.use("/.well-known/agent-card.json", discovery);
-    app.post("/", rpc);
+    app.post(
+      "/",
+      (req, res, next) => {
+        const controller = new AbortController();
+        streamSignals.set(req.headers, controller.signal);
+        res.once("close", () => {
+          if (!res.writableFinished) controller.abort();
+        });
+        next();
+      },
+      rpc,
+    );
 
     function shutdown() {
       const deadline = setTimeout(() => listener.closeAllConnections(), options.shutdownTimeoutMs);
