@@ -2,7 +2,7 @@ import type { AgentCapabilities, AgentSkill } from "@a2a-js/sdk";
 import type { z } from "zod";
 import { mcpBlock } from "./mcp/index.js";
 import { memoryBlock } from "./memory/index.js";
-import { createPeersCapability, DELEGATE_EXTENSION, peersBlock } from "./peers/directory.js";
+import { createPeersCapability, peersBlock } from "./peers/directory.js";
 import { createToolsCapability, toolsBlock } from "./tools/index.js";
 
 export type CapabilityId = "memory" | "tools" | "mcp" | "peers";
@@ -39,6 +39,8 @@ export interface CapabilityManifest<TConfig = unknown> {
 /** What a factory is handed. The listener is not open yet, so nothing may serve traffic. */
 export interface RuntimeContext<TConfig = unknown> {
   readonly env: NodeJS.ProcessEnv;
+  /** This colonist's `metadata.id`, when the caller could derive it. Discovery excludes it. */
+  readonly colonistId?: string;
   readonly config: {
     readonly colonist: unknown;
     readonly capability: TConfig;
@@ -95,16 +97,18 @@ const entries: Record<CapabilityId, CapabilityEntry> = {
     manifest: {
       id: "peers",
       description:
-        "Delegate a message to another colonist through the LiteLLM gateway. Requires LITELLM_API_KEY.",
+        "Ask another colonist through the speak_to_colonist tool. Requires LITELLM_API_KEY.",
       configSchema: peersBlock,
       secrets: ["LITELLM_API_KEY"],
-      // The delegate extension is announced, never enforced: `metadata.delegate` decides.
-      contributes: { capabilities: { extensions: [DELEGATE_EXTENSION] } },
     },
     // compose() hands the parsed block and the environment. The factory stays synchronous and
     // network-free: discovery is the caller's, because `config explain` composes too.
-    factory: ({ env, config }) =>
-      createPeersCapability({ config: peersBlock.parse(config.capability), env }),
+    factory: ({ env, config, colonistId }) =>
+      createPeersCapability({
+        config: peersBlock.parse(config.capability),
+        env,
+        ...(colonistId ? { self: colonistId } : {}),
+      }),
   },
 };
 

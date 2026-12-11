@@ -187,6 +187,11 @@ In pinned LiteLLM 1.110.x the endpoint is admin-gated. A key that only carries
 `metadata.prompts` receives HTTP 403, so grant the colonist's key the view the proxy requires or use
 the file or Langfuse source.
 
+`capabilities.peers` reads the LiteLLM agent registry at `GET /v1/agents` with the same key. The
+proxy returns only the agents granted to that key, so grant the colonist's agent entries before
+relying on registry discovery; an empty response is reported at boot as a possible missing grant.
+An explicit `discovery.endpoints` entry does not need a registry grant.
+
 The reference config asks for `contextWindow`, `maxTokens`, and `reasoning` as `auto`, which reads
 `GET /model/info` on the same admin-gated proxy. Without that view the lookup fails with HTTP 403 and
 boot stops; either grant the view or replace the `auto` limits with literals.
@@ -196,15 +201,42 @@ boot stops; either grant the view or replace the `auto` limits with literals.
 The network policy is static and mirrors what capabilities can need
 ([ADR 0007](adr/0007-egress-from-manifests.md)):
 - `LITELLM_BASE_URL` traffic to the LiteLLM pods on TCP 4000 is baseline and always allowed.
-- Peer delegation goes through LiteLLM (`POST /a2a/<peer>`), so `capabilities.peers` adds no egress.
-  Only a `gatewayBaseUrl` override adds a destination, and `pnpm colonist config explain` prints it
-  as `host:port`.
+- Peer calls through the LiteLLM registry and `auth: litellm` endpoints use the gateway origin, so
+  they add no egress. Only a `gatewayBaseUrl` override adds a destination.
+- `capabilities.peers.discovery.endpoints` with `auth: none` or a `bearerEnv` token call the
+  endpoint directly. Each allowed endpoint adds its own `host:port` to the capability egress, and
+  `pnpm colonist config explain` prints those destinations. A direct endpoint is not reachable
+  until the consumer adds the matching Cilium egress rule; the base policy does not grant it.
 - Lens on TCP 4318 is allowed for trace export; DNS to the cluster resolver on 53.
 - There is no general internet egress. A destination only LiteLLM knows about is reached by
   LiteLLM, not by the colonist.
 - A `prompt.url` source adds exactly its own origin. With Langfuse Cloud, add one Cilium rule for
   that hostname on 443; do not widen the base policy to `toEntities: world` or a general FQDN
   wildcard. `config explain` prints the same destination as `host:port`.
+
+For a direct peer endpoint at `http://researcher-colonist.cloud-colony.svc.cluster.local:8080`,
+the cluster policy gains the destination endpoint. The colonist's own policy is selected by
+`app.kubernetes.io/instance: colonist`, and the peer's policy must allow ingress from that label on
+its A2A port:
+
+```yaml
+egress:
+  - toEndpoints:
+      - matchLabels:
+          k8s:io.kubernetes.pod.namespace: cloud-colony
+          k8s:app.kubernetes.io/name: colonist
+          k8s:app.kubernetes.io/instance: researcher
+    toPorts:
+      - ports:
+          - port: "8080"
+            protocol: TCP
+```
+
+A direct endpoint with `auth: none` sends no authorization header and relies on that network
+boundary, exactly as the colonist's own private listener does. Prefer `auth: { bearerEnv: NAME }`
+with a per-endpoint token when both sides must authenticate: the variable is read from the process
+environment, `config explain` prints its name and never its value, and the token is sent only to
+that endpoint. The LiteLLM key is never sent to a direct endpoint.
 
 For a Langfuse prompt source at `https://cloud.langfuse.com`, the colonist policy gains one narrow
 egress rule and the DNS visibility that an FQDN destination requires:
@@ -271,7 +303,7 @@ apiVersion: cloud-colony/v1
 kind: Colonist
 metadata:
   id: researcher
-  description: Delegates to an allowlisted peer.
+  description: Consults allowlisted peers.
 model:
   provider: litellm
   id: qwen4-35b-a3b
@@ -301,8 +333,9 @@ Also:
   colonist's served card;
 - the colonist's `capabilities.peers.allow` names peers by their registered agent names.
 
-Nothing about the image changes between the two colonists. If a peer may delegate back, both sides
-list each other and both LiteLLM entries exist.
+Nothing about the image changes between the two colonists. If a peer may call back, both sides
+list each other, both LiteLLM entries exist, and each prompt directory excludes only the immediate
+requester.
 
 ## Validating
 

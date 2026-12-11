@@ -32,7 +32,8 @@ The policy itself is static. Nothing generates Kubernetes YAML from the registry
   Both are reviewable in one PR each.
 - `pnpm check:deploy` asserts the exact egress set, so widening the policy fails until the test and
   the docs are updated on purpose.
-- Peer delegation adds nothing beyond LiteLLM; only a `gatewayBaseUrl` override adds a destination,
-  and `config explain` names it.
+- Peer calls through the LiteLLM registry add nothing beyond the gateway. A `gatewayBaseUrl`
+  override or a direct `capabilities.peers.discovery.endpoints` entry adds a destination, and
+  `config explain` names it.
 - A future generator that renders policy from `config explain` output is possible, but it is not
   part of this milestone.

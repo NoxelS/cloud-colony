@@ -3,6 +3,8 @@ export interface IncomingTurn {
   readonly text: string;
   readonly contextId?: string;
   readonly replyTaskId?: string;
+  /** The immediate requester, when this turn arrived from a peer. Only this value is persisted. */
+  readonly peerOrigin?: string;
 }
 
 export type TurnOutcome =
@@ -17,6 +19,7 @@ export interface Turn {
   readonly answerMessageId: string;
   readonly replyTaskId?: string;
   readonly replyMessageId?: string;
+  readonly peerOrigin?: string;
   readonly submissionId?: string;
   readonly outcome?: TurnOutcome;
   readonly updatedAt: string;

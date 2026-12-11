@@ -24,3 +24,27 @@ registerStorageConformance({ describe, expect, it }, "SQLite sessions storage", 
     await storage.close(BACKGROUND_CONTEXT);
   }
 });
+
+it("persists the immediate peer requester across a reopen", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cloud-colony-storage-"));
+  directories.push(directory);
+  const path = join(directory, "sessions.sqlite");
+  const first = await openSqliteSessions(path);
+  const admitted = await first.repository.admit({
+    messageId: "peer-turn",
+    text: "Hello",
+    peerOrigin: "colonist-b",
+  });
+  await first.storage.close(BACKGROUND_CONTEXT);
+
+  const second = await openSqliteSessions(path);
+  try {
+    const recovered = await second.repository.task(admitted.taskId);
+    expect(recovered?.peerOrigin).toBe("colonist-b");
+    await expect(
+      second.repository.admit({ messageId: "peer-turn", text: "Hello", peerOrigin: "colonist-c" }),
+    ).rejects.toThrow(/already used for a different turn/u);
+  } finally {
+    await second.storage.close(BACKGROUND_CONTEXT);
+  }
+});

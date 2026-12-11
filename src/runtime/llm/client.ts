@@ -21,6 +21,7 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { SPEAK_TOOL_NAME } from "../capabilities/peers/tool.js";
 import type { SessionRepository, Turn } from "../sessions/repository.js";
 import type { RuntimeLimitsConfig } from "./limits.js";
 import type { ResolvedModelSettings } from "./model-settings.js";
@@ -29,9 +30,12 @@ import {
   composePrompt,
   OPERATOR_SECTION,
   type PromptSnapshot,
+  peerCallerNote,
   promptExtension,
+  withPeerCallerNote,
 } from "./prompt.js";
 import type { PromptStore } from "./prompt-source.js";
+import { recordPeerOrigin, TurnCallerDoc } from "./turn-context.js";
 
 function textPart(content: string) {
   return { type: "text", content };
@@ -202,7 +206,15 @@ async function turnPrompt(
   }, context);
 }
 
-function durablePromptExtension() {
+/** The section key of the per-turn peer-caller note. */
+const PEER_CALLER_SECTION = "peer-caller";
+
+/**
+ * The durable prompt: the stored base, the per-turn caller note, and the operator overlay. The
+ * note renders from the turn-caller document, so a recovered turn reproduces it without storing
+ * the note itself or a chain.
+ */
+function durablePromptExtension(peersAvailable: boolean) {
   return defineExtension({
     name: "cloud-colony.prompt",
     sections: [
@@ -210,6 +222,15 @@ function durablePromptExtension() {
         COLONY_SECTION,
         async (input, context) =>
           (await input.read.snapshot(TurnPromptDoc, input.conversationId, context))?.base,
+        { tag: false },
+      ),
+      section(
+        PEER_CALLER_SECTION,
+        async (input, context) => {
+          if (!peersAvailable) return undefined;
+          const caller = await input.read.snapshot(TurnCallerDoc, input.conversationId, context);
+          return caller?.peerOrigin ? peerCallerNote(caller.peerOrigin) : undefined;
+        },
         { tag: false },
       ),
       section(
@@ -246,6 +267,8 @@ export interface GenerateTextContext {
   readonly context: Context;
   /** The incoming A2A text: the actual user message, not a fixed probe. */
   readonly text: string;
+  /** The colonist that asked this turn, when the request came from a peer. */
+  readonly peerOrigin?: string;
 }
 
 export type GenerateText = (options: GenerateTextContext) => Promise<string>;
@@ -269,8 +292,13 @@ export function createTextGenerator(
   settings: ResolvedModelSettings,
   runtime: RuntimeLimitsConfig,
 ): GenerateText {
-  return async function generate({ context, text }: GenerateTextContext): Promise<string> {
-    const snapshot = prompts.snapshot();
+  const peersAvailable = tools.some(({ name }) => name === SPEAK_TOOL_NAME);
+  return async function generate({
+    context,
+    text,
+    peerOrigin,
+  }: GenerateTextContext): Promise<string> {
+    const snapshot = withPeerCallerNote(prompts.snapshot(), peerOrigin, peersAvailable);
     const registry = createRegistry();
     registry.install(promptExtension(snapshot));
     if (tools.length)
@@ -294,6 +322,8 @@ export function createTextGenerator(
           thinkingLevel: settings.thinkingLevel,
         },
       });
+      // The peer tool reads the immediate requester from this document, never from the transcript.
+      await recordPeerOrigin(conversation, peerOrigin, context);
       const submission = await conversation.submit({ type: "input", content: text }, context);
       const settled = await submission.wait(context);
       return await settledAnswer(conversation, settled, model, context);
@@ -314,8 +344,9 @@ export async function createSessionGenerator(
   repository: SessionRepository,
   context: Context,
 ): Promise<SessionGenerator> {
+  const peersAvailable = tools.some(({ name }) => name === SPEAK_TOOL_NAME);
   const registry = createRegistry();
-  registry.install(durablePromptExtension());
+  registry.install(durablePromptExtension(peersAvailable));
   if (tools.length)
     registry.install(defineExtension({ name: "cloud-colony.tools", tools: [...tools] }));
   const harness = await Harness.open(
@@ -387,15 +418,22 @@ export async function createSessionGenerator(
       if (closed) throw new Error("The session generator is closed.");
       const conversation = await conversationFor(turn.contextId);
       const storedPrompt = await turnPrompt(conversation, turn.messageId, prompts, workerContext);
-      const snapshot: PromptSnapshot = {
-        base: storedPrompt.base,
-        ...(storedPrompt.operator === null ? {} : { operator: storedPrompt.operator }),
-        source: storedPrompt.source as PromptSnapshot["source"],
-        digest: storedPrompt.digest,
-        ...(storedPrompt.version === null ? {} : { version: storedPrompt.version }),
-        ...(storedPrompt.environment === null ? {} : { environment: storedPrompt.environment }),
-      };
+      const snapshot = withPeerCallerNote(
+        {
+          base: storedPrompt.base,
+          ...(storedPrompt.operator === null ? {} : { operator: storedPrompt.operator }),
+          source: storedPrompt.source as PromptSnapshot["source"],
+          digest: storedPrompt.digest,
+          ...(storedPrompt.version === null ? {} : { version: storedPrompt.version }),
+          ...(storedPrompt.environment === null ? {} : { environment: storedPrompt.environment }),
+        },
+        turn.peerOrigin,
+        peersAvailable,
+      );
       promptTelemetry(workerContext, snapshot, turn.text);
+      // Written before the submission runs, and rewritten on recovery, so an excluded caller
+      // survives a restart without persisting a chain or depth.
+      await recordPeerOrigin(conversation, turn.peerOrigin, workerContext);
       let submission: Submission | undefined;
       if (turn.submissionId !== undefined) {
         submission = await harness.submission(

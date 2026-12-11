@@ -1,6 +1,6 @@
 # 0005. Peers are reached only through LiteLLM
 
-- Status: accepted
+- Status: superseded by [0011](0011-peer-discovery-and-model-tool.md)
 - Date: 2026-12-08
 
 ## Context
@@ -36,3 +36,9 @@ omitted from the card. A peer's downtime must not stop its callers.
 - A peer's card as seen through the proxy is what this colonist advertises; a stale proxy entry
   shows a stale description, though delegation still uses the entry's URL.
 - Direct pod-to-pod calls are not supported, and adding them would be a new decision.
+
+## Superseded
+
+Forwarding a whole message through `metadata.delegate` is gone. ADR 0011 keeps the gateway
+routing and credential scoping, and replaces the forwarding path with a model-callable tool plus
+explicit-endpoint discovery.

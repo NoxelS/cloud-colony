@@ -65,12 +65,14 @@ The order is deliberate: nothing listens until the process knows what it can do.
    `GET /model/info`; a missing cap stops boot, a missing reasoning flag turns thinking off with one
    warning. If tracing is configured, both `LENS_OTLP_ENDPOINT` and `LITELLM_TRACING_KEY` must be
    set.
-6. **Discover peers.** Only when `capabilities.peers` is enabled: fetch every allowlisted peer's
-   card through the LiteLLM gateway, concurrently, against one shared
-   `capabilities.peers.discoveryTimeoutMs` deadline (five seconds by default). A peer that
-   does not answer is logged and omitted. This happens before the listener opens so the served card
-   already names the reachable peers.
-7. **Serve.** Build the card (a card defect throws before the socket binds), bind `0.0.0.0` on
+6. **Discover peers.** Only when `capabilities.peers` is enabled: read the LiteLLM agent registry
+   (`GET /v1/agents`) and every allowed explicit endpoint's card concurrently, against one shared
+   `capabilities.peers.discoveryTimeoutMs` deadline (five seconds by default). A peer that does
+   not answer, an invalid or ambiguous name, and a registry error are logged and omitted. Discovery
+   runs while `auto` model limits resolve, both before the base prompt is built.
+7. **Build the tools.** Configured Pi tools plus `speak_to_colonist` when discovery found at least
+   one peer. With no peer, the tool and the `## Colony peers` prompt section are omitted.
+8. **Serve.** Build the card (a card defect throws before the socket binds), bind `0.0.0.0` on
    `server.port`, and register `GET /.well-known/agent-card.json`, `POST /`, `GET /healthz`, and
    `GET /readyz`. Start the prompt refresh timer after the listener opens.
 
@@ -91,8 +93,8 @@ These conditions fail the process:
 
 Two failures are deliberately not fatal:
 - **Peer discovery.** Peers are external processes; if a peer's downtime killed its callers, one
-  failure would cascade. The peer is logged and left out of the card. Absence is visible in the
-  card, which is the failure signal.
+  failure would cascade. The peer is logged and left out of the prompt directory and the tool set.
+  Absence is visible in the prompt and in the boot log.
 - **A model request.** LiteLLM rejecting a request returns one A2A error to that caller. The
   process stays up and serves the next request.
 - **A prompt refresh.** A positive `prompt.refreshSeconds` re-reads the overlay after boot. A failed

@@ -16,18 +16,45 @@ import {
   UnsupportedOperationError,
 } from "@a2a-js/sdk/errors";
 import type { A2ARequestHandler } from "@a2a-js/sdk/server";
-import { delegateFrom } from "../capabilities/peers/directory.js";
+import { PEER_NAME, PEER_ORIGIN_METADATA } from "../capabilities/peers/client.js";
 import type { IncomingTurn } from "../sessions/repository.js";
 import type { SessionTasks } from "../sessions/service.js";
 
 /**
- * A text message and the two places a caller can attach metadata to it. `SendMessage.params.metadata`
- * is the documented one; `message.metadata` travels with older callers.
+ * A text message and the only metadata the executor acts on: the colonist that asked this turn.
+ * The caller's raw metadata is never forwarded to a model or a peer.
  */
 export interface TextRequest {
   readonly text: string;
   readonly message: Message;
-  readonly metadata: Record<string, unknown> | undefined;
+  readonly peerOrigin?: string;
+}
+
+/** The metadata value a peer-origin request carries, wherever the caller attached it. */
+function peerOriginOf(requestMetadata: unknown, messageMetadata: unknown): string | undefined {
+  const value =
+    metadataValue(requestMetadata, PEER_ORIGIN_METADATA) ??
+    metadataValue(messageMetadata, PEER_ORIGIN_METADATA);
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !PEER_NAME.test(value)) {
+    throw new RequestMalformedError(
+      `${PEER_ORIGIN_METADATA} must name a colonist using lowercase letters, digits, and hyphens.`,
+    );
+  }
+  return value;
+}
+
+function metadataValue(metadata: unknown, key: string): unknown {
+  if (metadata === null || typeof metadata !== "object") return undefined;
+  return (metadata as Record<string, unknown>)[key];
+}
+
+/** True when either documented metadata location still carries the removed forwarding key. */
+function carriesRemovedDelegate(requestMetadata: unknown, messageMetadata: unknown): boolean {
+  return (
+    metadataValue(requestMetadata, "delegate") !== undefined ||
+    metadataValue(messageMetadata, "delegate") !== undefined
+  );
 }
 
 export function createTextMessageHandler(
@@ -70,6 +97,7 @@ export function createTextMessageHandler(
     tasks: SessionTasks,
     message: Message,
     text: string,
+    peerOrigin: string | undefined,
     configuration: SendMessageConfiguration | undefined,
   ): Promise<Task> {
     const replyTaskId = await replyTarget(message, tasks);
@@ -78,6 +106,7 @@ export function createTextMessageHandler(
       text,
       ...(message.contextId ? { contextId: message.contextId } : {}),
       ...(replyTaskId ? { replyTaskId } : {}),
+      ...(peerOrigin ? { peerOrigin } : {}),
     };
     const task = await tasks.send(turn, configuration?.returnImmediately === true);
     return configuration?.historyLength === 0 ? { ...task, history: [] } : task;
@@ -96,10 +125,15 @@ export function createTextMessageHandler(
           "Send a user message with an ID and at least one text part.",
         );
       }
-      // A peer delegation is not a local Pi submission: it keeps the request/response path and its
-      // reference rules. Detect it first so a local turn never calls a peer.
-      const delegated = delegateFrom(metadata, message.metadata).kind !== "none";
-      if (message.taskId || ((!sessions || delegated) && message.referenceTaskIds.length)) {
+      // Forwarding was removed because the model now decides whether to consult a peer. Reject the
+      // old metadata explicitly instead of silently answering differently.
+      if (carriesRemovedDelegate(metadata, message.metadata)) {
+        throw new RequestMalformedError(
+          "metadata.delegate was removed: a colonist's model decides whether to consult a peer with the speak_to_colonist tool. Send a normal A2A message and let the model answer.",
+        );
+      }
+      const peerOrigin = peerOriginOf(metadata, message.metadata);
+      if (message.taskId || (!sessions && message.referenceTaskIds.length)) {
         throw new TaskNotFoundError();
       }
 
@@ -112,9 +146,9 @@ export function createTextMessageHandler(
       const text = parts.join("\n").trim();
       if (!text) throw new RequestMalformedError("Send a non-empty text message.");
 
-      if (sessions && !delegated) return localSend(sessions, message, text, configuration);
+      if (sessions) return localSend(sessions, message, text, peerOrigin, configuration);
 
-      const answer = await reply({ text, message, metadata });
+      const answer = await reply({ text, message, ...(peerOrigin ? { peerOrigin } : {}) });
       return {
         messageId: randomUUID(),
         contextId: message.contextId || randomUUID(),
