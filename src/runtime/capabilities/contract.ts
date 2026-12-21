@@ -1,6 +1,6 @@
 import type { AgentCapabilities, AgentSkill } from "@a2a-js/sdk";
 import type { z } from "zod";
-import { mcpBlock } from "./mcp/index.js";
+import { createMcpCapability, mcpBlock } from "./mcp/index.js";
 import { memoryBlock } from "./memory/index.js";
 import { createPeersCapability, peersBlock } from "./peers/directory.js";
 import { createToolsCapability, toolsBlock } from "./tools/index.js";
@@ -64,12 +64,6 @@ export interface CapabilityEntry {
   readonly factory?: CapabilityFactory;
 }
 
-/**
- * The four ids this image knows. `memory` and `mcp` are declared so the config
- * vocabulary is complete and an operator gets the declared reason instead of a parse error, but
- * they ship without a factory: enabling one fails closed rather than silently no-opping. Their
- * modules hold the empty block schema until the implementation lands.
- */
 const entries: Record<CapabilityId, CapabilityEntry> = {
   memory: {
     manifest: {
@@ -89,9 +83,10 @@ const entries: Record<CapabilityId, CapabilityEntry> = {
   mcp: {
     manifest: {
       id: "mcp",
-      description: "Model Context Protocol tools. Arrives in a later milestone.",
+      description: "Use permitted MCP tools through LiteLLM.",
       configSchema: mcpBlock,
     },
+    factory: ({ config }) => createMcpCapability(config.capability),
   },
   peers: {
     manifest: {

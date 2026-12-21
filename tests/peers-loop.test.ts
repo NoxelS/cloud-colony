@@ -4,8 +4,8 @@ import { it } from "vitest";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-it.each(["loop", "exclude"])(
-  "runs the speak_to_colonist tool loop with a deterministic model: %s",
+it.each(["loop", "exclude", "mcp", "mcp-durable"])(
+  "runs the gateway tool loop with a deterministic model: %s",
   (mode) => {
     const result = spawnSync(process.execPath, ["tests/fixtures/peers.mjs", mode], {
       cwd: root,

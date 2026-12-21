@@ -7,10 +7,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const mode = process.argv[2] ?? "loop";
-assert.ok(mode === "loop" || mode === "exclude", `unknown mode ${mode}`);
+const mcp = mode.startsWith("mcp");
+assert.ok(mcp || mode === "loop" || mode === "exclude", `unknown mode ${mode}`);
 const directory = await mkdtemp(join(tmpdir(), "cloud-colony-peers-"));
 const children = new Set();
 const peerCalls = [];
+let closed = false;
 let modelRequests = 0;
 
 function sse(chunks) {
@@ -28,7 +30,7 @@ function sse(chunks) {
     .join("");
 }
 
-function toolCallDelta() {
+function toolCallDelta(name) {
   return {
     choices: [
       {
@@ -41,7 +43,7 @@ function toolCallDelta() {
               id: "call-1",
               type: "function",
               function: {
-                name: "speak_to_colonist",
+                name,
                 arguments: JSON.stringify({ peer: "helper", message: "What is 2+2?" }),
               },
             },
@@ -64,6 +66,58 @@ function finishDelta() {
 }
 
 const mock = createServer(async (request, response) => {
+  if (request.url === "/mcp/") {
+    assert.equal(request.headers.authorization, "Bearer fixture-key");
+    assert.equal(request.headers["x-mcp-servers"], mode === "mcp" ? "sample" : undefined);
+    assert.equal(request.headers["x-mcp-sample-authorization"], "Bearer placeholder");
+    if (request.method === "DELETE") {
+      closed = true;
+      response.writeHead(204).end();
+      return;
+    }
+    if (request.method === "GET") {
+      response.writeHead(405).end();
+      return;
+    }
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const { id, method, params } = JSON.parse(body);
+    if (!id && id !== 0) {
+      response.writeHead(202).end();
+      return;
+    }
+    let result;
+    if (method === "initialize")
+      result = {
+        protocolVersion: params.protocolVersion,
+        serverInfo: { name: "fixture", version: "1" },
+        capabilities: { tools: {} },
+      };
+    else if (method === "tools/list")
+      result = {
+        tools: [
+          {
+            name: "sample-query",
+            description: "Ask sample",
+            inputSchema: {
+              type: "object",
+              properties: { peer: { type: "string" }, message: { type: "string" } },
+              required: ["message"],
+            },
+          },
+        ],
+      };
+    else {
+      assert.equal(method, "tools/call");
+      assert.equal(params.name, "sample-query");
+      assert.equal(params.arguments.message, "What is 2+2?");
+      result = { content: [{ type: "text", text: "four" }] };
+    }
+    response
+      .writeHead(200, { "content-type": "application/json", "mcp-session-id": "abc" })
+      .end(JSON.stringify({ id, jsonrpc: "2.0", result }));
+    return;
+  }
   if (request.url === "/v1/agents") {
     assert.equal(request.method, "GET");
     assert.equal(request.headers.authorization, "Bearer fixture-key");
@@ -118,19 +172,26 @@ const mock = createServer(async (request, response) => {
   assert.equal(payload.model, "mock");
   assert.equal(payload.stream, true);
   const tools = payload.tools ?? [];
-  assert.ok(
-    tools.some(({ function: fn }) => fn.name === "speak_to_colonist"),
-    "The model is offered the peer tool",
-  );
-  const system = payload.messages.find(({ role }) => role === "system" || role === "developer");
-  assert.ok(system, "Every request carries a system prompt");
-  assert.match(system.content, /## Colony peers/u);
-  assert.match(system.content, /- `helper` - Helper colonist\. Skills: math\./u);
-  assert.equal(
-    system.content.includes("This request came from colonist `helper`."),
-    mode === "exclude",
-    "The caller note appears only for a peer-origin turn",
-  );
+  if (mcp) {
+    assert.equal(tools.length, 1);
+    assert.match(tools[0].function.name, /^mcp_sample_query/u);
+    assert.match(tools[0].function.description, /Ask sample/u);
+    assert.equal(tools[0].function.parameters.properties.message.type, "string");
+  } else {
+    assert.ok(
+      tools.some(({ function: fn }) => fn.name === "speak_to_colonist"),
+      "The model is offered the peer tool",
+    );
+    const system = payload.messages.find(({ role }) => role === "system" || role === "developer");
+    assert.ok(system, "Every request carries a system prompt");
+    assert.match(system.content, /## Colony peers/u);
+    assert.match(system.content, /- `helper` - Helper colonist\. Skills: math\./u);
+    assert.equal(
+      system.content.includes("This request came from colonist `helper`."),
+      mode === "exclude",
+      "The caller note appears only for a peer-origin turn",
+    );
+  }
   const lastUser = payload.messages.findLastIndex(({ role }) => role === "user");
   const toolResult = payload.messages.slice(lastUser + 1).find(({ role }) => role === "tool");
   const current = payload.messages[lastUser]?.content ?? "";
@@ -139,13 +200,16 @@ const mock = createServer(async (request, response) => {
   if (!toolResult) {
     assert.match(current, /What is 2\+2\?|exclude/u);
     response.end(
-      sse([toolCallDelta(), { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }]),
+      sse([
+        toolCallDelta(mcp ? tools[0].function.name : "speak_to_colonist"),
+        { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+      ]),
     );
     return;
   }
   // The peer's answer reached the model as a tool result, never as conversation history.
   const text = toolResult.content;
-  if (mode === "loop") {
+  if (mcp || mode === "loop") {
     assert.match(text, /four/u);
     assert.deepEqual(
       payload.messages.filter(({ role }) => role === "user").map(({ content }) => content),
@@ -171,6 +235,7 @@ async function startColonist(env) {
   });
   children.add(child);
   const exited = once(child, "exit");
+  void exited.then(() => children.delete(child));
   let output = "";
   let errors = "";
   child.stdout.setEncoding("utf8").on("data", (chunk) => {
@@ -234,7 +299,7 @@ try {
   const address = mock.address();
   assert.ok(address && typeof address !== "string");
   const baseUrl = `http://127.0.0.1:${address.port}/v1`;
-  const sessions = mode === "exclude";
+  const sessions = mode === "exclude" || mode === "mcp-durable";
   const configPath = join(directory, "colonist.yaml");
   await writeFile(
     configPath,
@@ -252,31 +317,37 @@ model:
 server:
   port: 0
 ${sessions ? `sessions:\n  storage:\n    kind: sqlite\n    path: ${join(directory, "sessions.sqlite")}\n` : ""}capabilities:
-  peers:
-    allow: "*"
+  ${mcp ? "mcp" : "peers"}:
+    allow: ${mode === "mcp" ? "[sample]" : '"*"'}
 `,
   );
   const env = {
     ...process.env,
+    MCP_SAMPLE_TOKEN: "placeholder",
     COLONIST_CONFIG: configPath,
     COLONIST_BASE_URL: undefined,
     LITELLM_BASE_URL: baseUrl,
     LITELLM_API_KEY: "fixture-key",
   };
 
-  if (mode === "loop") {
+  if (mcp || mode === "loop") {
     const colonist = await startColonist(env);
     const result = await send(colonist.origin, "peer-question", "What is 2+2?");
-    assert.equal(result.message.parts[0].text, "The peer said four.");
-    assert.equal(peerCalls.length, 1, "One peer call, never retried");
-    assert.equal(modelRequests, 2, "The tool loop returns to the local model");
-    assert.match(
-      colonist.getOutput(),
-      /speak_to_colonist caller=colonist-a target=helper durationMs=\d+ outcome=ok/u,
+    assert.equal(
+      sessions ? result.task.status.message.parts[0].text : result.message.parts[0].text,
+      "The peer said four.",
     );
-    assert.equal(colonist.getErrors(), "");
+    assert.equal(peerCalls.length, mcp ? 0 : 1, "One peer call, never retried");
+    assert.equal(modelRequests, 2, "The tool loop returns to the local model");
+    if (!mcp)
+      assert.match(
+        colonist.getOutput(),
+        /speak_to_colonist caller=colonist-a target=helper durationMs=\d+ outcome=ok/u,
+      );
+    if (!sessions) assert.equal(colonist.getErrors(), "");
     colonist.child.kill("SIGTERM");
     assert.deepEqual(await colonist.exited, [0, null]);
+    if (mcp) assert.ok(closed);
     children.delete(colonist.child);
   } else {
     let colonist = await startColonist(env);

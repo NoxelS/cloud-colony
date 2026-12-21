@@ -4,6 +4,8 @@ import { createTextMessageHandler, type TextRequest } from "./a2a/executor.js";
 import { startA2aServer } from "./a2a/server.js";
 import { type Composition, compose } from "./capabilities/compose.js";
 import { capabilityManifest } from "./capabilities/contract.js";
+import { connectMcp } from "./capabilities/mcp/client.js";
+import { isMcpCapability } from "./capabilities/mcp/index.js";
 import {
   isPeersCapability,
   type PeersCapability,
@@ -71,9 +73,7 @@ export async function bootstrap(argv: string[]): Promise<void> {
   // Compose before anything listens: a bad capability must never serve a card advertising it.
   const composition = compose(config.capabilities, { env: process.env, config });
   const { baseUrl, apiKey } = readLiteLlmConfig(process.env);
-  // Discovery happens after compose: a config without `capabilities.peers` never looks at the
-  // gateway. The model info lookup below is the other boot-time request, and only `auto` limits
-  // make it.
+  // Composition stays offline. Only enabled capabilities discover their directories.
   const peers = peersCapability(composition);
   const endpoint = process.env.LENS_OTLP_ENDPOINT?.trim();
   const tracingKey = process.env.LITELLM_TRACING_KEY?.trim();
@@ -113,7 +113,14 @@ export async function bootstrap(argv: string[]): Promise<void> {
     peers && directory.length > 0
       ? createSpeakToColonistTool({ peers, directory, caller: config.metadata.id })
       : undefined;
-  const agentTools = peerTool ? [...selectedTools, peerTool] : selectedTools;
+  await using startup = new AsyncDisposableStack();
+  const capability = composition.enabled.find(({ id }) => id === "mcp")?.capability;
+  const mcp =
+    capability && isMcpCapability(capability) && capability.allow.length
+      ? await connectMcp(capability.allow, baseUrl, apiKey, process.env)
+      : undefined;
+  if (mcp) startup.defer(mcp.close);
+  const agentTools = [...selectedTools, ...(peerTool ? [peerTool] : []), ...(mcp?.tools ?? [])];
   const basePrompt = buildColonyPrompt({
     id: config.metadata.id,
     description: config.metadata.description,
@@ -196,7 +203,7 @@ export async function bootstrap(argv: string[]): Promise<void> {
         )
       : undefined;
   // Harness.close owns the shared Pi storage and SQLite connection.
-  const closeSessions = sessionGenerator ? () => sessionGenerator.close() : undefined;
+  if (sessionGenerator) startup.defer(() => sessionGenerator.close());
   const reply = createMessageReply({
     generate: async (text, options) => {
       try {
@@ -220,13 +227,9 @@ export async function bootstrap(argv: string[]): Promise<void> {
     },
   });
 
-  try {
-    // Recovery runs before serving, so a restarted colonist drains accepted turns on arrival.
-    await sessions?.start();
-  } catch (error) {
-    await closeSessions?.().catch(() => {});
-    throw error;
-  }
+  await sessions?.start();
+  // The listener takes ownership of cleanup, including failures during bind.
+  const resources = startup.move();
   await startA2aServer(
     () => buildAgentCard({ config, composition }),
     (card) =>
@@ -237,7 +240,7 @@ export async function bootstrap(argv: string[]): Promise<void> {
       port: config.server.port,
       ...(config.server.baseUrl ? { baseUrl: config.server.baseUrl } : {}),
       shutdownTimeoutMs: config.runtime.shutdown.drainTimeoutMs,
-      ...(closeSessions ? { cleanup: closeSessions } : {}),
+      cleanup: () => resources.disposeAsync(),
     },
   );
 

@@ -274,13 +274,47 @@ a capability's block is validated by that capability's own strict schema.
 | `peers`    | `allow`, `discovery`, `gatewayBaseUrl` | Implemented. Adds the `speak_to_colonist` model tool and the peer prompt directory. |
 | `memory`   | must be `{}`                           | Declared, not implemented. Enabling it fails at boot.                               |
 | `tools`    | `allow: [read, write, edit, bash]`     | Enables the listed Pi tools.                                                        |
-| `mcp`      | must be `{}`                           | Declared, not implemented. Enabling it fails at boot.                               |
+| `mcp`      | `allow: [github, cloudflare]`          | Exposes tools from selected LiteLLM MCP servers.                                    |
 
-An unknown key under `capabilities` is rejected with the list of valid ids. The two unimplemented
-ids exist so the vocabulary is settled and an operator gets a precise error instead of a parse
-error; they are not silently ignored. `config check` validates shape only, so a config containing
-`memory: {}` passes it; `config explain` and boot compose the capabilities and fail with
-`capability 'memory' is not implemented in this image.` See [capabilities](capabilities.md).
+Unknown capabilities are rejected. `config check` validates the shape offline. Both
+`config explain` and boot reject the unimplemented `memory` capability.
+
+#### `capabilities.mcp`
+
+```yaml
+capabilities:
+  mcp:
+    allow: [github, cloudflare]
+```
+
+Omit the block or use `allow: []` for no MCP requests. Use `allow: "*"` for all servers
+permitted by the gateway key. Named aliases must be unique and match `[a-z0-9][a-z0-9_]*`.
+A wildcard inside a list is invalid.
+
+Register each server in [LiteLLM](https://docs.litellm.ai/docs/mcp_config_reference).
+For example, the following belongs in the **proxy** configuration.
+
+```yaml
+mcp_servers:
+  github:
+    url: https://api.githubcopilot.com/mcp/
+    transport: http
+    extra_headers: [Authorization]
+```
+
+Assign the colonist a dedicated virtual key and restrict its allowed MCP servers in
+LiteLLM key or team permissions. Verify that a request for an excluded alias is denied
+with that key. The colonist selection filters what the model sees. Only the gateway
+can enforce authorization against arbitrary requests from the sandbox.
+
+The client uses Streamable HTTP at `/mcp/` on the origin of `LITELLM_BASE_URL`.
+Named selections set `x-mcp-servers`. Keep LiteLLM's default `alias-tool` prefix
+and separator. Use individual aliases distinct from access group names. Discovery
+runs at startup with a 15 second deadline. A named alias returning no tools stops boot.
+Restart after changing registrations. Both session modes expose the same tools with
+a stable `mcp_` name and a hash of the gateway name to prevent collisions.
+Calls time out after 30 seconds. Cancellation cannot undo upstream side effects.
+Interrupted calls are unsafe to replay. See [sandbox credentials](sandbox.md#mcp-credentials).
 
 #### `capabilities.peers`
 

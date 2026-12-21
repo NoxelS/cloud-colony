@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import { parse, stringify } from "yaml";
+import { mcpBlock, mcpCredentials } from "../../runtime/capabilities/mcp/index.js";
 import { loadConfigDetail, MAX_INLINE_CONFIG_B64_BYTES } from "../../runtime/config/load.js";
 import type { ColonistConfig } from "../../runtime/config/schema.js";
 import {
@@ -264,6 +265,8 @@ export function buildSandboxPlan(
   }
   const lens = lensValue ? gatewayEndpoint(lensValue, "LENS_OTLP_ENDPOINT") : undefined;
 
+  const { allow } = mcpBlock.parse(config.capabilities?.mcp ?? {});
+  const credentials = mcpCredentials(allow, env);
   const profiles: ProfileDocument[] = [];
   if (options.profilePaths.length > 0) {
     for (const [index, file] of options.profilePaths.entries()) {
@@ -271,17 +274,11 @@ export function buildSandboxPlan(
     }
   } else {
     const litellmFile = join(tempDir, "profile-litellm.yaml");
-    writeGenerated(litellmFile, litellmProfileYaml(litellm));
-    profiles.push({
-      id: LITELLM_PROFILE_ID,
-      file: litellmFile,
-      digest: digest(readFileSync(litellmFile)),
-      credentialEnv: credentialEnvironment(
-        LITELLM_PROFILE_ID,
-        [{ name: "api_key", env_vars: ["LITELLM_API_KEY"], required: true }],
-        env,
-      ),
-    });
+    const id = allow.length
+      ? `colony-mcp-${digest(JSON.stringify([litellm.url, credentials])).slice(0, 12)}`
+      : LITELLM_PROFILE_ID;
+    writeGenerated(litellmFile, litellmProfileYaml(litellm, allow, env, id));
+    profiles.push(readProfile(litellmFile, env, tempDir, 0));
     if (lens) {
       const lensFile = join(tempDir, "profile-lens.yaml");
       writeGenerated(lensFile, lensProfileYaml(lens));
@@ -310,7 +307,11 @@ export function buildSandboxPlan(
   }
   // The runtime reads these names at boot. A profile must supply each one as a placeholder, or
   // boot fails inside the sandbox after the setup has already reported success.
-  for (const name of ["LITELLM_API_KEY", ...(lens ? ["LITELLM_TRACING_KEY"] : [])]) {
+  for (const name of [
+    "LITELLM_API_KEY",
+    ...credentials.flatMap((c) => c.env_vars),
+    ...(lens ? ["LITELLM_TRACING_KEY"] : []),
+  ]) {
     if (!declaredCredentials.has(name)) {
       throw new Error(
         `No profile supplies ${name}. Add a profile whose credentials env_vars include ${name}, or remove the environment variable that requires it.`,
@@ -349,6 +350,7 @@ export function buildSandboxPlan(
     }
     if (
       declaredCredentials.has(key) ||
+      /^MCP_.*_TOKEN$/u.test(key) ||
       key === "LITELLM_API_KEY" ||
       key === "LITELLM_TRACING_KEY"
     ) {

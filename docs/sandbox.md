@@ -188,3 +188,24 @@ openshell logs <name>                                           # policy decisio
 - The gateway is a single point of failure until it runs with PostgreSQL and multiple replicas.
 - The local 0.1.10 gateway on this machine failed at supervisor startup; a pinned 0.1.12 stack is
   required before treating the smoke test as a result.
+
+### MCP credentials
+
+Set `LITELLM_API_KEY` in the operator environment. For a registered server requiring
+a per-user bearer token, set `MCP_GITHUB_TOKEN` for alias `github`, for example.
+Supply the token without the bearer prefix. Never put tokens in colonist YAML or
+`--env`. Only export tokens intended for this colonist. Wildcard selection includes
+every matching `MCP_<ALIAS>_TOKEN` variable. No upstream variable is needed when
+LiteLLM manages the credentials.
+
+With MCP selected, the generated provider profile adds GET, POST and DELETE on
+`/mcp/` at the LiteLLM host. It binds the key to `authorization` and the upstream
+placeholder to [LiteLLM's server-specific header](https://docs.litellm.ai/docs/mcp/),
+for example `x-mcp-github-authorization`. Custom profiles must supply the same
+rules and bearer credentials. Do not grant direct egress to upstream servers.
+Use `--force` when rotating provider values. Interactive OAuth and refresh are unsupported.
+
+Before using live tokens, test with disposable credentials and an upstream that
+checks the received bearer value. Verify the process sees only placeholders and
+the upstream receives only its own token. Profile lint alone cannot verify substitution.
+OpenShell 0.1.12 requires a Docker kernel with Landlock ABI v3 or newer.
