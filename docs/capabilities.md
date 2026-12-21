@@ -1,7 +1,6 @@
 # Capabilities
 
-A capability is one optional power a colonist can enable in config: peer calls and Pi tools today; memory
-and MCP later. Each capability owns its config schema, its secrets, its egress, its
+Colonists can enable peer calls, local Pi tools and MCP tools. Each capability owns its config schema, its secrets, its egress, its
 card contributions, and its implementation. The runtime only knows the contract.
 
 The contract lives in
@@ -18,15 +17,9 @@ live under `src/runtime/capabilities/<id>/`; peer calls are in
 | `peers`  | yes     | `allow`, `discovery`, `gatewayBaseUrl` | Adds the `speak_to_colonist` model tool and the peer prompt directory. |
 | `memory` | no      | must be `{}`                           | None. Enabling it fails at boot.                                       |
 | `tools`  | yes     | `allow`                                | Enables the selected Pi tools.                                         |
-| `mcp`    | no      | must be `{}`                           | None. Enabling it fails at boot.                                       |
+| `mcp`    | yes     | `allow`                                | Discovers [MCP tools](config.md#capabilitiesmcp) through LiteLLM.      |
 
-`memory` and `mcp` are the pattern for an unimplemented capability: the id is known, the
-config schema is declared, and the entry has no factory. Each has a module under
-`src/runtime/capabilities/<id>/` that exports only the empty block schema; add the factory there
-when the implementation lands. Enabling one composes nothing and throws
-`capability '<id>' is not implemented in this image.` before the listener binds. Do not register a
-no-op factory to quiet that error; a capability the process does not perform must not appear to
-work.
+Only `memory` still has a schema without a factory. Enabling it fails before the listener binds.
 
 ## Add a capability
 

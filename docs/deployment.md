@@ -265,7 +265,7 @@ Langfuse is selected by endpoint labels like the LiteLLM rule instead of `toFQDN
 the rule is specific to the configured prompt host, not general internet access. `config explain`
 prints `Prompt egress: cloud.langfuse.com:443.` for the snippet above.
 
-When a capability declares new egress (a future memory or MCP backend), the consumer must add the
+When a capability declares new egress (a future memory backend), the consumer must add the
 matching Cilium rule. The manifests are hand-written; nothing generates them from the capability
 registry yet. `pnpm check:deploy` asserts the shipped set exactly, so widening it is a deliberate,
 reviewed change and not an accident.

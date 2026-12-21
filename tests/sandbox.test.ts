@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { buildSandboxPlan } from "../src/cli/sandbox/spec.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const fixture = fileURLToPath(new URL("fixtures/openshell.mjs", import.meta.url));
@@ -359,4 +360,25 @@ it("refuses to pass a provider credential with --env", () => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /supplied by a provider/u);
   assert.equal(countCalls("sandbox", "create"), 0);
+});
+
+it("scopes MCP operations and provider credentials to the gateway", () => {
+  const options = { configPath: config, image: "local", profilePaths: [], tempDir: directory };
+  const env = {
+    LITELLM_BASE_URL: "http://gateway.test/v1",
+    LITELLM_API_KEY: "fake-key",
+    MCP_SAMPLE_TOKEN: "fake-token",
+    MCP_OTHER_TOKEN: "excluded",
+  };
+  const plan = () => buildSandboxPlan(options, env);
+  const profile = () => readFileSync(plan().profiles[0]?.file ?? "", "utf8");
+  expect(profile()).not.toContain("/mcp/");
+  writeFileSync(config, `${baseConfig}capabilities:\n  mcp:\n    allow: [sample]\n`);
+  expect(plan().profiles[0]?.credentialEnv).toEqual(["LITELLM_API_KEY", "MCP_SAMPLE_TOKEN"]);
+  expect(profile()).toContain("x-mcp-sample-authorization");
+  expect(profile().match(/path: \/mcp\//gu)).toHaveLength(3);
+  expect(profile()).not.toMatch(/fake-token|excluded|MCP_OTHER/u);
+  expect(() => buildSandboxPlan({ ...options, env: { MCP_OTHER_TOKEN: "secret" } }, env)).toThrow(
+    /provider/u,
+  );
 });

@@ -79,6 +79,8 @@ runtime:
 # Optional peers. When at least one allowed peer is discovered at boot, the colonist gets the
 # speak_to_colonist tool and a peer directory in its prompt. Omit this block for no peers.
 # capabilities:
+#   mcp:
+#     allow: []                  # or [github, cloudflare] or "*" for all key-permitted servers
 #   peers:
 #     allow: "*"                 # or [researcher, cloudflare-ops]
 #     discovery:

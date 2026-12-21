@@ -1,4 +1,5 @@
 import { stringify } from "yaml";
+import { mcpCredentials, type Selection } from "../../runtime/capabilities/mcp/index.js";
 
 /** The Node executable path inside the colonist image. Binary matching in OpenShell fails closed. */
 export const NODE_BINARY = "/usr/local/bin/node";
@@ -63,7 +64,12 @@ const generatedHeader = (what: string): string =>
  * LiteLLM host and the HTTP operations the runtime uses. The profile contributes its endpoints to
  * the effective policy, so the sandbox policy does not repeat them.
  */
-export function litellmProfileYaml(endpoint: GatewayEndpoint): string {
+export function litellmProfileYaml(
+  endpoint: GatewayEndpoint,
+  allow: Selection = [],
+  env: NodeJS.ProcessEnv = {},
+  id = LITELLM_PROFILE_ID,
+): string {
   const base = endpoint.path === "/" ? "" : endpoint.path;
   const modelPath = `${base}/**`;
   const rules = [
@@ -72,8 +78,11 @@ export function litellmProfileYaml(endpoint: GatewayEndpoint): string {
     { allow: { method: "GET", path: "/prompts/**" } },
     { allow: { method: "POST", path: "/a2a/**" } },
   ];
+  if (allow.length)
+    for (const method of ["POST", "GET", "DELETE"])
+      rules.push({ allow: { method, path: "/mcp/" } });
   const document = {
-    id: LITELLM_PROFILE_ID,
+    id,
     display_name: "LiteLLM",
     description: "Model, prompt-hub, and peer traffic through the colony LiteLLM gateway",
     category: "inference",
@@ -87,6 +96,7 @@ export function litellmProfileYaml(endpoint: GatewayEndpoint): string {
         auth_style: "bearer",
         header_name: "authorization",
       },
+      ...mcpCredentials(allow, env),
     ],
     endpoints: [
       {

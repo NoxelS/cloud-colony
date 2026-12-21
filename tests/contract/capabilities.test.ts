@@ -5,7 +5,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { assertSecretsSet, compose } from "../../src/runtime/capabilities/compose.js";
-import { capabilityIds, describeCapabilityIds } from "../../src/runtime/capabilities/contract.js";
+import {
+  capabilityEntry,
+  capabilityIds,
+  describeCapabilityIds,
+} from "../../src/runtime/capabilities/contract.js";
 import {
   type ColonistConfig,
   parseConfig,
@@ -74,7 +78,7 @@ it("composes nothing when no capability is enabled", () => {
 });
 
 it("fails closed for every id this image declares without a factory", () => {
-  for (const id of capabilityIds.filter((id) => id !== "peers" && id !== "tools")) {
+  for (const id of capabilityIds.filter((id) => !capabilityEntry(id).factory)) {
     const config = parse(`${base}capabilities:\n  ${id}: {}\n`);
     expect(() => compose(config.capabilities, { env: {}, config })).toThrow(
       new RegExp(`capability '${id}' is not implemented in this image\\.`),
@@ -242,11 +246,11 @@ it("fails closed when explain meets an unimplemented capability", () => {
   const result = runCli([
     "config",
     "explain",
-    write("mcp.yaml", `${base}capabilities:\n  mcp: {}\n`),
+    write("memory.yaml", `${base}capabilities:\n  memory: {}\n`),
   ]);
   expect(result.status).not.toBe(0);
   expect(result.stdout).toBe("");
-  expect(result.stderr).toContain("capability 'mcp' is not implemented in this image.");
+  expect(result.stderr).toContain("capability 'memory' is not implemented in this image.");
 });
 
 it("enables only configured pi tools", () => {
@@ -262,3 +266,21 @@ it("rejects unknown and duplicate tools", () => {
   expect(() => parse(`${base}capabilities:\n  tools:\n    allow: [read, unknown]\n`)).toThrow();
   expect(() => parse(`${base}capabilities:\n  tools:\n    allow: [read, read]\n`)).toThrow();
 });
+
+it.each(["{}", "{allow: []}", '{allow: "*"}', "{allow: [github, cloudflare]}"])(
+  "composes MCP offline with %s",
+  (block) => {
+    const config = parse(`${base}capabilities:\n  mcp: ${block}\n`);
+    expect(compose(config.capabilities, { env: {}, config }).enabled.map((x) => x.id)).toEqual([
+      "mcp",
+    ]);
+  },
+);
+it.each(["[github, github]", '["*", github]', "[../bad]", "[a-b]", "github", '[""]'])(
+  "rejects MCP selection %s",
+  (allow) => {
+    expect(() => parse(`${base}capabilities:\n  mcp:\n    allow: ${allow}\n`)).toThrow(
+      /capabilities.mcp/u,
+    );
+  },
+);
